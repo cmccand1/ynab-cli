@@ -10,6 +10,9 @@ vi.mock('../lib/api-client.js', () => ({
     updateTransactions: vi.fn(),
     createTransaction: vi.fn(),
     getCategories: vi.fn(),
+    getCategory: vi.fn(),
+    updateCategory: vi.fn(),
+    getBudgetId: vi.fn(),
     createCategory: vi.fn(),
     createCategoryGroup: vi.fn(),
     getScheduledTransaction: vi.fn(),
@@ -261,3 +264,82 @@ describe('ynab categories create-group', () => {
     expect(mock.getCategories).not.toHaveBeenCalled();
   });
 });
+
+describe('ynab categories update goals', () => {
+  const run = (...args: string[]) =>
+    createCategoriesCommand().parseAsync(['node', 'categories', 'update', 'cat', ...args]);
+  const monthly = {
+    id: 'cat', goal_type: 'NEED', goal_cadence: 1, goal_cadence_frequency: 1, goal_target: 21480,
+    goal_target_date: null, goal_day: 4, goal_needs_whole_amount: true, internal: false,
+  };
+
+  beforeEach(() => {
+    mock.getCategory.mockResolvedValue(monthly);
+    mock.getBudgetId.mockResolvedValue('plan');
+  });
+
+  it('creates a yearly goal and outputs the category when YNAB applied it', async () => {
+    const applied = { ...monthly, goal_cadence: 13, goal_target: 52370, goal_target_date: '2027-01-19' };
+    mock.updateCategory.mockResolvedValue(applied);
+    await run('--goal-target', '52.37', '--goal-frequency', 'yearly', '--goal-target-date', '2027-01-19');
+    expect(mock.updateCategory).toHaveBeenCalledWith(
+      'cat',
+      { category: { goal_target: 52370, goal_frequency: 'yearly', goal_target_date: '2027-01-19' } },
+      undefined
+    );
+    expect(out).toHaveBeenCalledWith(applied);
+  });
+
+  it('fails loudly when YNAB returns 200 without applying the goal', async () => {
+    mock.updateCategory.mockResolvedValue(monthly);
+    await expectCliError(() => run('--goal-frequency', 'weekly'), 502);
+  });
+
+  it('refuses yearly without a date before writing', async () => {
+    await expectCliError(() => run('--goal-frequency', 'yearly'), 400);
+    expect(mock.updateCategory).not.toHaveBeenCalled();
+  });
+
+  it('refuses --goal-target 0', async () => {
+    await expectCliError(() => run('--goal-target', '0'), 400);
+    expect(mock.updateCategory).not.toHaveBeenCalled();
+  });
+
+  it('writes nothing on --dry-run and prints the request', async () => {
+    await run('--goal-target', '25', '--dry-run');
+    expect(mock.updateCategory).not.toHaveBeenCalled();
+    expect(out).toHaveBeenCalledWith(
+      expect.objectContaining({ dry_run: true, method: 'PATCH', path: '/plans/plan/categories/cat', body: { category: { goal_target: 25000 } } })
+    );
+  });
+
+  it('--clear-goal is a no-op on a category without a goal', async () => {
+    mock.getCategory.mockResolvedValue({ id: 'cat', goal_type: null, internal: false });
+    await run('--clear-goal');
+    expect(mock.updateCategory).not.toHaveBeenCalled();
+    expect(out).toHaveBeenCalledWith(expect.objectContaining({ id: 'cat', changed: false }));
+  });
+
+  it('skips the goal lookup for plain name and note updates', async () => {
+    mock.updateCategory.mockResolvedValue({ id: 'cat' });
+    await run('--name', ' New ', '--note', '');
+    expect(mock.getCategory).not.toHaveBeenCalled();
+    expect(mock.updateCategory).toHaveBeenCalledWith('cat', { category: { name: 'New', note: null } }, undefined);
+  });
+
+  it('requires something to update', async () => {
+    await expectCliError(() => run(), 400);
+  });
+
+  it('rejects an unknown --goal-frequency through commander', async () => {
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => {
+      throw new Error('process.exit');
+    });
+    const cmd = createCategoriesCommand().exitOverride();
+    cmd.commands.forEach((c) => c.exitOverride().configureOutput({ writeErr: () => {} }));
+    await expect(cmd.parseAsync(['node', 'categories', 'update', 'cat', '--goal-frequency', 'daily'])).rejects.toThrow();
+    expect(mock.updateCategory).not.toHaveBeenCalled();
+    exit.mockRestore();
+  });
+});
+

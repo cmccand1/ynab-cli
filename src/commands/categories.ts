@@ -1,8 +1,14 @@
-import { Command } from 'commander';
+import { Command, Option } from 'commander';
 import { client } from '../lib/api-client.js';
 import { outputJson } from '../lib/output.js';
 import { YnabCliError } from '../lib/errors.js';
 import { amountToMilliunits, applyFieldSelection } from '../lib/utils.js';
+import {
+  GOAL_FREQUENCIES,
+  GOAL_MODES,
+  updateCategory,
+  type CategoryUpdateOptions,
+} from '../lib/category-goals.js';
 import { withErrorHandling, parseNumberOption, parseIntegerOption } from '../lib/command-utils.js';
 import { parseDate } from '../lib/dates.js';
 import type { CommandOptions } from '../types/index.js';
@@ -116,68 +122,52 @@ export function createCategoriesCommand(): Command {
 
   cmd
     .command('update')
-    .description('Update category details')
+    .description('Update a category\'s name, note, group, or goal (target)')
     .argument('<id>', 'Category ID')
     .option('--name <name>', 'New category name')
     .option('--note <note>', 'Category note (use empty string to clear)')
     .option('--category-group-id <id>', 'Move to a different category group')
-    .option('--goal-target <amount>', 'Goal target amount in dollars (ignored if category has no goal)', parseNumberOption)
-    .option('-b, --budget <id>', 'Budget ID')
-    .action(
-      withErrorHandling(
-        async (
-          id: string,
-          options: {
-            name?: string;
-            note?: string;
-            categoryGroupId?: string;
-            goalTarget?: number;
-            budget?: string;
-          } & CommandOptions
-        ) => {
-          if (options.name === undefined && options.note === undefined && options.categoryGroupId === undefined && options.goalTarget === undefined) {
-            throw new YnabCliError(
-              'At least one field to update must be provided (--name, --note, --category-group-id, or --goal-target)',
-              400
-            );
-          }
-
-          if (options.name !== undefined && options.name.trim() === '') {
-            throw new YnabCliError('Category name cannot be empty or whitespace', 400);
-          }
-
-          const updateData: {
-            name?: string;
-            note?: string | null;
-            category_group_id?: string;
-            goal_target?: number | null;
-          } = {};
-
-          if (options.name !== undefined) {
-            updateData.name = options.name.trim();
-          }
-          if (options.note !== undefined) {
-            updateData.note = options.note.trim() || null;
-          }
-          if (options.categoryGroupId !== undefined) {
-            updateData.category_group_id = options.categoryGroupId;
-          }
-          if (options.goalTarget !== undefined) {
-            updateData.goal_target = amountToMilliunits(options.goalTarget);
-          }
-
-          const category = await client.updateCategory(
-            id,
-            {
-              category: updateData as NonNullable<
-                Parameters<typeof client.updateCategory>[1]['category']
-              >,
-            },
-            options.budget
-          );
-          outputJson(category);
-        }
+    .option(
+      '--goal-target <amount>',
+      'Goal target amount in dollars, > 0. On a category with no goal, YNAB creates a monthly "Needed for Spending" goal',
+      parseNumberOption
+    )
+    .addOption(
+      new Option('--goal-frequency <frequency>', 'Make the goal a "Needed for Spending" target that repeats; replaces the current goal')
+        .choices(GOAL_FREQUENCIES)
+    )
+    .option('--goal-target-date <date>', 'Next due date (YYYY-MM-DD) for monthly/yearly goals, or the target date; "" removes it')
+    .addOption(
+      new Option('--goal-mode <mode>', 'NEED goals: set-aside (assign the full amount) or refill (top up to the amount)').choices(
+        GOAL_MODES
       )
+    )
+    .option('--clear-goal', 'Remove the goal (no-op if the category has none)')
+    .option('--replace-goal', 'Allow --goal-frequency to replace an "every N months/years" goal the API cannot recreate')
+    .option('--dry-run', 'Print the request that would be sent and the current goal; write nothing')
+    .option('-b, --budget <id>', 'Budget ID')
+    .addHelpText(
+      'after',
+      `
+Goals: the YNAB API can create or replace a "Needed for Spending" (NEED) target that repeats
+monthly, weekly or yearly, set its amount, next due date and set-aside/refill mode, or remove it.
+It cannot set other target types, "every N months" cadences, a weekly due weekday, or hide a
+category. Do those in the YNAB app. After a goal change the CLI checks YNAB's response and
+exits 1 if the change was not applied.
+
+Examples:
+  ynab categories update <id> --goal-target 15.99 --goal-frequency monthly --goal-target-date 2026-12-13
+  ynab categories update <id> --goal-frequency yearly --goal-target-date 2027-03-01
+  ynab categories update <id> --goal-target-date 2026-12-20        # move the due day
+  ynab categories update <id> --goal-target 21.48                  # change the amount
+  ynab categories update <id> --clear-goal
+  ynab categories update <id> --goal-target 50 --dry-run
+  ynab categories update <id> --name "iCloud - 2nd" --note "200 GB, Apple Card"`
+    )
+    .action(
+      withErrorHandling(async (id: string, options: CategoryUpdateOptions & { budget?: string } & CommandOptions) => {
+        outputJson(await updateCategory(id, options, options.budget));
+      })
     );
 
   cmd
