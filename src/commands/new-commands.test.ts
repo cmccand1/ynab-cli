@@ -343,3 +343,10 @@ describe('ynab categories update goals', () => {
   });
 });
 
+describe('ynab categories hide/unhide', () => {
+  it.each(['hide', 'unhide'])('%s always fails without calling the API', async (verb) => {
+    await expectCliError(() => createCategoriesCommand().parseAsync(['node', 'categories', verb, 'cat']), 501);
+    expect(mock.updateCategory).not.toHaveBeenCalled();
+    expect(err).toHaveBeenCalledWith(expect.objectContaining({ detail: expect.stringContaining('YNAB app') }));
+  });
+});

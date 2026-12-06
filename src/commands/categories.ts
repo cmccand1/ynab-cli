@@ -6,6 +6,7 @@ import { amountToMilliunits, applyFieldSelection } from '../lib/utils.js';
 import {
   GOAL_FREQUENCIES,
   GOAL_MODES,
+  hideUnsupported,
   updateCategory,
   type CategoryUpdateOptions,
 } from '../lib/category-goals.js';
@@ -169,6 +170,19 @@ Examples:
         outputJson(await updateCategory(id, options, options.budget));
       })
     );
+
+  for (const verb of ['hide', 'unhide'] as const) {
+    cmd
+      .command(verb)
+      .description(`Not supported by the YNAB API: always fails with instructions to ${verb} in the YNAB app`)
+      .argument('<id>', 'Category ID')
+      .option('-b, --budget <id>', 'Budget ID')
+      .action(
+        withErrorHandling(async () => {
+          throw new YnabCliError(hideUnsupported(verb), 501);
+        })
+      );
+  }
 
   cmd
     .command('budget')
