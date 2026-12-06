@@ -260,6 +260,7 @@ export class YnabClient {
     const response = await api.transactions.getTransactions(
       id,
       params.sinceDate,
+      undefined, // untilDate (added in ynab SDK 5)
       type,
       params.lastKnowledgeOfServer
     );
@@ -285,6 +286,7 @@ export class YnabClient {
       id,
       accountId,
       params.sinceDate,
+      undefined, // untilDate (added in ynab SDK 5)
       type,
       params.lastKnowledgeOfServer
     );
@@ -310,6 +312,7 @@ export class YnabClient {
       id,
       categoryId,
       params.sinceDate,
+      undefined, // untilDate (added in ynab SDK 5)
       type,
       params.lastKnowledgeOfServer
     );
@@ -335,6 +338,7 @@ export class YnabClient {
       id,
       payeeId,
       params.sinceDate,
+      undefined, // untilDate (added in ynab SDK 5)
       type,
       params.lastKnowledgeOfServer
     );

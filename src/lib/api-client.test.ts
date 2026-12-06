@@ -114,3 +114,36 @@ describe('YnabClient authentication status', () => {
     expect(mockApiConstructor).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('YnabClient transaction list arguments', () => {
+  // ynab SDK 5 inserted untilDate after sinceDate; a missing placeholder shifts type into untilDate.
+  const data = { data: { transactions: [], server_knowledge: 1 } };
+  const transactions = {
+    getTransactions: vi.fn().mockResolvedValue(data),
+    getTransactionsByAccount: vi.fn().mockResolvedValue(data),
+    getTransactionsByCategory: vi.fn().mockResolvedValue(data),
+    getTransactionsByPayee: vi.fn().mockResolvedValue(data),
+  };
+  const params = { budgetId: 'plan', sinceDate: '2026-01-01', type: 'unapproved', lastKnowledgeOfServer: 7 };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockResolveCredential.mockResolvedValue({ token: 'token', source: 'keychain' });
+    mockApiConstructor.mockImplementation(function () {
+      return { transactions };
+    });
+  });
+
+  it('passes type and server knowledge in the SDK 5 positions', async () => {
+    const client = new YnabClient();
+    await client.getTransactions(params);
+    await client.getTransactionsByAccount('acct', params);
+    await client.getTransactionsByCategory('cat', params);
+    await client.getTransactionsByPayee('payee', params);
+
+    expect(transactions.getTransactions).toHaveBeenCalledWith('plan', '2026-01-01', undefined, 'unapproved', 7);
+    expect(transactions.getTransactionsByAccount).toHaveBeenCalledWith('plan', 'acct', '2026-01-01', undefined, 'unapproved', 7);
+    expect(transactions.getTransactionsByCategory).toHaveBeenCalledWith('plan', 'cat', '2026-01-01', undefined, 'unapproved', 7);
+    expect(transactions.getTransactionsByPayee).toHaveBeenCalledWith('plan', 'payee', '2026-01-01', undefined, 'unapproved', 7);
+  });
+});
