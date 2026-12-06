@@ -5,6 +5,7 @@ import { client } from '../lib/api-client.js';
 import { YnabCliError, sanitizeApiError, sanitizeErrorMessage } from '../lib/errors.js';
 import { amountToMilliunits, applyFieldSelection, applyTransactionFilters, convertMilliunitsToAmounts, summarizeTransactions, findTransferCandidates, type SummaryTransaction, type TransactionLike } from '../lib/utils.js';
 import { assertNoImportIdsOnLinkedAccounts } from '../lib/import-guard.js';
+import { GOAL_FREQUENCIES, GOAL_MODES, updateCategory } from '../lib/category-goals.js';
 
 const toolRegistry = [
   { name: 'list_budgets', description: 'List all budgets in the YNAB account' },
@@ -14,7 +15,7 @@ const toolRegistry = [
   { name: 'get_account', description: 'Get detailed information about a specific account' },
   { name: 'list_categories', description: 'List all category groups and categories in a budget' },
   { name: 'get_category', description: 'Get detailed information about a specific category' },
-  { name: 'update_category', description: 'Update category name, note, group, or goal target' },
+  { name: 'update_category', description: 'Update category name, note, group, or goal (create, reshape, date, clear)' },
   { name: 'update_month_category', description: 'Set the budgeted amount for a category in a specific month' },
   { name: 'list_transactions', description: 'List transactions with optional filtering' },
   { name: 'get_transaction', description: 'Get detailed information about a specific transaction' },
@@ -162,23 +163,22 @@ tool(
 
 tool(
   'update_category',
-  'Update category name, note, group, or goal target',
+  'Update a category name, note, group, or goal. Goals: create or replace a "Needed for Spending" target that repeats monthly, weekly or yearly, set its amount, due date and mode, or remove it. Other goal types, "every N months" cadences and hiding are not supported by the YNAB API. Fails if YNAB does not apply a goal change.',
   {
     categoryId: z.string().describe('Category ID'),
     name: z.string().optional().describe('New category name'),
     note: z.string().optional().describe('Category note (use empty string to clear)'),
     categoryGroupId: z.string().optional().describe('Move to a different category group'),
-    goalTarget: z.number().optional().describe('Goal target amount in dollars (ignored if category has no goal)'),
+    goalTarget: z.number().optional().describe('Goal target in dollars, > 0. On a category with no goal, YNAB creates a monthly "Needed for Spending" goal'),
+    goalFrequency: z.enum(GOAL_FREQUENCIES).optional().describe('Make the goal a "Needed for Spending" target repeating at this frequency; yearly needs goalTargetDate, weekly cannot take one'),
+    goalTargetDate: z.string().optional().describe('Next due date (YYYY-MM-DD) for monthly/yearly goals, or the target date; empty string removes it'),
+    goalMode: z.enum(GOAL_MODES).optional().describe('NEED goals: set-aside (assign the full amount) or refill (top up to the amount)'),
+    clearGoal: z.boolean().optional().describe('Remove the goal (no-op if none)'),
+    replaceGoal: z.boolean().optional().describe('Allow goalFrequency to replace an "every N months/years" goal'),
+    dryRun: z.boolean().optional().describe('Return the request that would be sent and the current goal; write nothing'),
     budgetId: z.string().optional().describe('Budget ID (uses default if not specified)'),
   },
-  async ({ categoryId, name, note, categoryGroupId, goalTarget, budgetId }) => {
-    const updateData: Record<string, unknown> = {};
-    if (name !== undefined) updateData.name = name.trim();
-    if (note !== undefined) updateData.note = note.trim() || null;
-    if (categoryGroupId !== undefined) updateData.category_group_id = categoryGroupId;
-    if (goalTarget !== undefined) updateData.goal_target = amountToMilliunits(goalTarget);
-    return currencyResponse(await client.updateCategory(categoryId, { category: updateData }, budgetId));
-  }
+  async ({ categoryId, budgetId, ...options }) => currencyResponse(await updateCategory(categoryId, options, budgetId))
 );
 
 tool(
