@@ -44,7 +44,7 @@ The CLI follows a command-based architecture built on Commander.js:
   - **utils.ts**: Currency conversion, date formatting, filtering, field selection
   - **errors.ts**: Centralized error handling for YNAB API errors
   - **command-utils.ts**: Shared command helpers
-  - **prompts.ts**: Interactive prompts using inquirer
+  - **category-goals.ts**: Goal validation, the dry run and the post-write check for category updates (shared by the CLI and MCP)
 - **src/types/**: TypeScript type definitions
 
 ### Authentication Flow
@@ -73,7 +73,7 @@ List commands return arrays directly (not wrapped in objects) for easy piping to
 
 ### Error Handling
 
-All API calls go through `YnabClient.withErrorHandling()` which catches errors and passes them to `handleYnabError()` in src/lib/errors.ts. Errors, including Commander's own usage errors, are written to stderr as JSON with exit code 1 (stdout only ever holds results):
+Command actions are wrapped in `withErrorHandling()` from src/lib/command-utils.ts, which passes any thrown error (YNAB API errors and `YnabCliError`) to `handleYnabError()` in src/lib/errors.ts. Errors, including Commander's own usage errors, are written to stderr as JSON with exit code 1 (stdout only ever holds results):
 ```json
 {
   "error": {
@@ -90,7 +90,7 @@ All API calls go through `YnabClient.withErrorHandling()` which catches errors a
 2. Export a `create*Command()` function that returns a Commander Command
 3. Register in src/cli.ts
 4. Use `client` from src/lib/api-client.ts for API calls
-5. Use `outputJson()` or `outputSuccess()` for JSON output
+5. Use `outputJson()` for JSON output
 6. Handle milliunits conversion:
    - Input: Use `amountToMilliunits()` for user-provided amounts
    - Output: Automatic via `outputJson()` - don't manually convert
@@ -98,6 +98,10 @@ All API calls go through `YnabClient.withErrorHandling()` which catches errors a
 ## API Limitations
 
 YNAB API does not support updating accounts. That must be done through YNAB's web/mobile apps.
+
+Categories: the PATCH body (`SaveCategory`) accepts only `name`, `note`, `category_group_id`, `goal_target`, `goal_target_date`, `goal_needs_whole_amount` and `goal_frequency` (monthly/weekly/yearly, always a NEED goal). There is no writable `hidden`, `goal_type` or cadence multiplier, and YNAB silently ignores unknown fields, so verify goal writes against the response (see `verifyGoalApplied`).
+
+The `ynab` SDK is on v5. v5 inserted `untilDate` after `sinceDate` in the transaction list methods; when upgrading again, check positional parameters, not just types (`api-client.test.ts` pins them).
 
 The API does support creating payees, categories, category groups, and accounts (see the `create*` methods in the `ynab` SDK's `PayeesApi`, `CategoriesApi`, and `AccountsApi`). Before documenting an API limitation, confirm it against the SDK in `node_modules/ynab/dist/apis/` rather than prior docs.
 

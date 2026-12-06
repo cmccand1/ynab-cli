@@ -2,7 +2,7 @@
 
 Open items from a 2026-10-03 review of this CLI against the `cli-for-agents` checklist (how well a CLI works for coding agents and scripts). Ordered by expected impact. Nothing here is committed work.
 
-Since done: `accounts reconcile`, `transactions approve`, `categories create`, `categories create-group`, `scheduled create`/`update`, and a `scheduled delete` that verifies the delete stuck (2026-10-04).
+Since done: `accounts reconcile`, `transactions approve`, `categories create`, `categories create-group`, `scheduled create`/`update`, and a `scheduled delete` that verifies the delete stuck (2026-10-04). Category goal flags with `--dry-run` and a post-write check on `categories update`, plus `categories hide`/`unhide` that explain the API gap (2026-12-06).
 
 Already done from the same review: an import ID on `transactions create` and the MCP `create_transaction` tool (a repeat returns a 409 `conflict`, confirmed live), strict numeric option parsing, all errors as JSON on stderr (including Commander's usage errors), and `server_knowledge` in the output of every list command that takes `--last-knowledge`.
 
@@ -10,7 +10,7 @@ Already done from the same review: an import ID on `transactions create` and the
 
 ### Add `--dry-run` to write commands
 
-`transactions create`, `update`, `delete`, `split`, `batch-update`, `categories update`, `categories budget`, `payees update` and `scheduled delete` all act immediately. A dry run that prints the exact request (method, path, body) without sending it would let callers preview a change.
+`transactions create`, `update`, `delete`, `split`, `batch-update`, `categories budget`, `payees update` and `scheduled delete` all act immediately. A dry run that prints the exact request (method, path, body) without sending it would let callers preview a change.
 
 Most valuable for `transactions split --force`, which deletes the transaction and then recreates it (`src/commands/transactions.ts`). If the create fails after the delete, the transaction is lost; consider creating first, or at least printing the deleted transaction's full data on failure.
 
@@ -53,6 +53,14 @@ The same concept is `--account` / `--category` / `--payee` on `transactions list
 ### `transactions update` cannot unset values
 
 `--approved` can only set approved to true; there is no way to unapprove a transaction or clear a memo.
+
+### `bun run dev` is broken
+
+`src/cli.ts` reads `__VERSION__`, which only tsup defines, so `bun run dev` (and `bun run src/cli.ts`) throw `ReferenceError: __VERSION__ is not defined`. Define a fallback (`typeof __VERSION__ !== 'undefined' ? __VERSION__ : 'dev'`).
+
+### `categories update` takes only an ID
+
+`categories create` accepts a group name or ID; `update`, `view` and `budget` need the category ID.
 
 ### Distinct exit codes
 

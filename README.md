@@ -68,7 +68,15 @@ ynab categories list
 ynab categories view <id>
 ynab categories create --name "Claude - 13th" --group "Subscriptions (Monthly)" [--note <note>]
 ynab categories create-group --name "Pets"
-ynab categories update <id> [--name <name>] [--note <note>] [--category-group-id <id>] [--goal-target <amount>]
+ynab categories update <id> [--name <name>] [--note <note>] [--category-group-id <id>]
+
+# Goals ("Needed for Spending" targets); see `ynab categories update --help`
+ynab categories update <id> --goal-target 15.99 --goal-frequency monthly --goal-target-date 2026-12-13
+ynab categories update <id> --goal-frequency yearly --goal-target-date 2027-03-01
+ynab categories update <id> --goal-target-date 2026-12-20      # move the due day
+ynab categories update <id> --goal-mode refill                 # or set-aside
+ynab categories update <id> --clear-goal
+ynab categories update <id> --goal-target 50 --dry-run
 ynab categories budget <id> --month <YYYY-MM> --amount <amount>
 ynab categories transactions <id>
 ```
@@ -153,7 +161,9 @@ All commands return JSON. Use `--compact` for minified output.
 
 The YNAB API does not support updating accounts. Use the web or mobile app for this.
 
-The API cannot unlink a matched transaction pair, or set an account's last-reconciled date; use the app for those. YNAB's API silently keeps a scheduled transaction whose first date is in the past: the DELETE returns `deleted: true`, but the schedule is restored within seconds. `ynab scheduled delete` works around this by resetting the first date to the next date before deleting, then verifies the schedule is gone.
+Category goals: the API can create or replace a "Needed for Spending" target that repeats monthly, weekly or yearly, and set its amount, next due date (not a weekly weekday) and set-aside/refill mode, or remove it. It cannot set other target types or "every N months/years" cadences. YNAB returns 200 even when it ignores a goal field, so `categories update` compares the response with the request and exits 1 on a mismatch.
+
+The API cannot hide or unhide a category (`categories hide`/`unhide` exist only to say so), unlink a matched transaction pair, or set an account's last-reconciled date; use the app for those. YNAB's API silently keeps a scheduled transaction whose first date is in the past: the DELETE returns `deleted: true`, but the schedule is restored within seconds. `ynab scheduled delete` works around this by resetting the first date to the next date before deleting, then verifies the schedule is gone.
 
 The API supports creating payees and category groups. Use raw API access for these:
 
