@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { parseBooleanOption, parsePositiveIntegerOption, requireConfirmation, emptyToNull } from './command-utils.js';
+import { parseBooleanOption, parsePositiveIntegerOption, requireConfirmation } from './command-utils.js';
 import { addDays, daysBetween, monthRange, parseDate, parseMonth } from './dates.js';
 import { dryRunResult } from './dry-run.js';
 import { describeError, exitCodeFor, EXIT_CODES, YnabCliError } from './errors.js';
@@ -144,11 +144,6 @@ describe('option parsers and helpers', () => {
     expect(() => parseStatusFilter('done')).toThrow("Invalid cleared status 'done'");
   });
 
-  it('treats "" as clear', () => {
-    expect(emptyToNull('')).toBeNull();
-    expect(emptyToNull('x')).toBe('x');
-    expect(emptyToNull(undefined)).toBeUndefined();
-  });
 
   it('requires --yes for deletes and shows the command to run', () => {
     expect(() => requireConfirmation('payee', true)).not.toThrow();

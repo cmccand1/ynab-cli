@@ -15,7 +15,6 @@ vi.mock('../lib/api-client.js', () => ({
     updateTransaction: vi.fn(),
     updateTransactions: vi.fn(),
     deleteTransaction: vi.fn(),
-    importTransactions: vi.fn(),
   },
 }));
 
@@ -247,7 +246,7 @@ describe('ynab transactions import', () => {
   it('fails with 501 and sends nothing', async () => {
     await expectCliError(() => run('import'), 501);
     await expectCliError(() => run('import', '--budget', BUDGET), 501);
-    expect(mock.importTransactions).not.toHaveBeenCalled();
+    expect(mock.getBudgetId).not.toHaveBeenCalled();
   });
 
   it('has no MCP tool', () => {

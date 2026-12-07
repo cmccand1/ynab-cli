@@ -616,13 +616,6 @@ export class YnabClient {
     return response.data.transaction;
   }
 
-  async importTransactions(budgetId?: string) {
-    const api = await this.getApi();
-    const id = await this.getBudgetId(budgetId);
-    const response = await api.transactions.importTransactions(id);
-    return response.data.transaction_ids;
-  }
-
   async getScheduledTransactions(budgetId?: string, lastKnowledgeOfServer?: number) {
     const api = await this.getApi();
     const id = await this.getBudgetId(budgetId);

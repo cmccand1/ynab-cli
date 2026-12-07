@@ -59,25 +59,3 @@ export function requireConfirmation(itemType: string, confirmed: boolean = false
     });
   }
 }
-
-/** An empty string on a nullable field means "clear it": '' becomes null. */
-export function emptyToNull<T extends string>(value: T | undefined): T | null | undefined {
-  if (value === undefined) return undefined;
-  return value.trim() === '' ? null : value;
-}
-
-export function buildUpdateObject<T>(
-  options: T,
-  mapping: Record<string, string>
-): Record<string, unknown> {
-  const result: Record<string, unknown> = {};
-  const optionsRecord = options as Record<string, unknown>;
-
-  for (const [optionKey, targetKey] of Object.entries(mapping)) {
-    if (optionsRecord[optionKey] !== undefined) {
-      result[targetKey] = optionsRecord[optionKey];
-    }
-  }
-
-  return result;
-}

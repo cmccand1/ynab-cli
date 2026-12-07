@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  emptyToNull,
   parseBooleanOption,
   parseIntegerOption,
   parseNumberOption,
@@ -63,13 +62,5 @@ describe('requireConfirmation', () => {
     expect(() => requireConfirmation('payee', false, 'ynab payees delete <payee> --yes')).toThrow(
       expect.objectContaining({ statusCode: 400, hint: expect.stringContaining('ynab payees delete <payee> --yes') })
     );
-  });
-});
-
-describe('emptyToNull', () => {
-  it('turns "" into null and leaves the rest', () => {
-    expect(emptyToNull('')).toBeNull();
-    expect(emptyToNull('x')).toBe('x');
-    expect(emptyToNull(undefined)).toBeUndefined();
   });
 });
