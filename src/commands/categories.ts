@@ -87,17 +87,31 @@ export function createCategoriesCommand(): Command {
   const create = cmd
     .command('create')
     .description(
-      'Create a category in an existing category group. Fails if the group already has a category with that name'
+      'Create a category in an existing category group, optionally with a goal. Fails if the group already has a category with that name'
     )
     .requiredOption('--name <name>', CATEGORY_HELP.createName)
     .requiredOption('--group <id-or-name>', CATEGORY_HELP.createGroup)
     .option('--note <note>', CATEGORY_HELP.createNote);
-  addOptions(create, budgetOption(), dryRunOption());
-  addExamples(create, [
-    'ynab categories create --name "Streaming" --group "Subscriptions"',
-    'ynab categories create --name "Streaming" --group <group-id> --note "Shared family plan"',
-    'ynab categories create --name "Streaming" --group "Subscriptions" --dry-run',
-  ]);
+  addOptions(
+    create,
+    amountOption(CATEGORY_HELP.goalTarget, '--goal-target <amount>'),
+    new Option('--goal-frequency <frequency>', CATEGORY_HELP.goalFrequency).choices([...GOAL_FREQUENCIES]),
+    dateOption(CATEGORY_HELP.createGoalTargetDate, '--goal-target-date <date>'),
+    new Option('--goal-mode <mode>', CATEGORY_HELP.goalMode).choices([...GOAL_MODES]),
+    budgetOption(),
+    dryRunOption()
+  );
+  addExamples(
+    create,
+    [
+      'ynab categories create --name "Streaming" --group "Subscriptions"',
+      'ynab categories create --name "Streaming" --group <group-id> --note "Shared family plan"',
+      'ynab categories create --name "Car Insurance" --group Bills --goal-target 600 --goal-frequency yearly --goal-target-date 2027-01-15',
+      'ynab categories create --name "Streaming" --group "Subscriptions" --goal-target 15.99 --dry-run',
+    ],
+    'Returns the category. A goal is checked after the write: if YNAB created the category without\n' +
+      'it, the command fails (statusCode 502) and names the new category ID.'
+  );
   create.action(
     withErrorHandling(async (options: CategoryCreateOptions) => {
       outputJson(await createCategory(options));

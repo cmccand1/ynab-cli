@@ -29,6 +29,7 @@ vi.mock('./config.js', () => ({
 
 import { AuthManager, resetKeyringForTesting } from './auth.js';
 import { config } from './config.js';
+import { YnabCliError } from './errors.js';
 
 describe('AuthManager', () => {
   let auth: AuthManager;
@@ -92,14 +93,26 @@ describe('AuthManager', () => {
       expect(result).toBe(false);
     });
 
-    it('should throw error when keyring setPassword fails', async () => {
+    it('reports a keychain that refuses the token as a 500 with a remedy', async () => {
       mockEntry.setPassword.mockImplementation(() => {
         throw new Error('Secret Service: no result found');
       });
 
-      await expect(auth.setAccessToken(testToken)).rejects.toThrow(
-        /Failed to store token in keychain/
-      );
+      const failure = auth.setAccessToken(testToken);
+      await expect(failure).rejects.toBeInstanceOf(YnabCliError);
+      await expect(failure).rejects.toMatchObject({
+        statusCode: 500,
+        message: 'The token could not be stored in the OS keychain: Secret Service: no result found',
+        hint: expect.stringContaining('YNAB_API_KEY'),
+      });
+    });
+
+    it('reports a keychain that cannot delete as a 500', async () => {
+      mockEntry.deletePassword.mockImplementation(() => {
+        throw new Error('locked');
+      });
+      await expect(auth.deleteAccessToken()).rejects.toMatchObject({ statusCode: 500 });
+      mockEntry.deletePassword.mockReset();
     });
   });
 
@@ -148,9 +161,9 @@ describe('AuthManager', () => {
   describe('logout', () => {
     it('should remove token and clear default budget', async () => {
       config.setDefaultBudget('test-budget-id');
+      mockEntry.deletePassword.mockReturnValue(true);
 
-      await auth.logout();
-
+      expect(await auth.logout()).toBe(true);
       expect(config.getDefaultBudget()).toBeUndefined();
     });
   });

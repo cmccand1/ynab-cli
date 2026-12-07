@@ -48,7 +48,7 @@ describe('checkGoalInput', () => {
   });
 
   it('refuses values that are wrong on their own', () => {
-    expect(code(() => checkGoalInput({ goalTarget: 0 }))).toBe(400);
+    expect(code(() => checkGoalInput({ goalTarget: -1 }))).toBe(400);
     expect(code(() => checkGoalInput({ goalTarget: Number.NaN }))).toBe(400);
     expect(code(() => checkGoalInput({ goalTarget: 1.23456 }))).toBe(400);
     expect(code(() => checkGoalInput({ goalTarget: '5' as unknown as number }))).toBe(400);
@@ -120,10 +120,31 @@ describe('buildGoalPatch', () => {
     expect(code(() => buildGoalPatch(monthly, { clearGoal: true, goalTarget: 5 }))).toBe(400);
   });
 
-  it('refuses shaping card, loan and internal goals', () => {
-    expect(code(() => buildGoalPatch({ goal_type: 'MF', category_group_name: 'Credit Card Payments', internal: false }, { goalMode: 'refill' }))).toBe(400);
+  it('refuses what the API does not take for card, loan and internal categories', () => {
+    const card = { goal_type: 'MF' as const, category_group_name: 'Credit Card Payments', internal: false };
+    expect(code(() => buildGoalPatch(card, { goalMode: 'refill' }))).toBe(400);
+    expect(code(() => buildGoalPatch(card, { goalFrequency: 'monthly', goalTarget: 50 }))).toBe(400);
+    expect(failure(() => buildGoalPatch(card, { goalMode: 'refill' })).message).toBe(
+      'The API cannot set the goal mode of a credit card payment category.'
+    );
     expect(code(() => buildGoalPatch({ goal_type: 'DEBT', internal: false }, { goalTargetDate: '2027-01-01' }))).toBe(400);
+    expect(code(() => buildGoalPatch({ goal_type: 'DEBT', internal: false }, { goalMode: 'set-aside' }))).toBe(400);
     expect(code(() => buildGoalPatch({ goal_type: null, internal: true }, { goalFrequency: 'monthly', goalTarget: 1 }))).toBe(400);
+  });
+
+  it('lets a credit card payment category take a target date and a target', () => {
+    const card = { goal_type: 'MF' as const, goal_target: 100000, category_group_name: 'Credit Card Payments', internal: false };
+    expect(buildGoalPatch(card, { goalTargetDate: '2027-01-01', goalTarget: 250 })).toEqual({
+      goal_target: 250000,
+      goal_target_date: '2027-01-01',
+    });
+  });
+
+  it('takes a goal target of 0 only for a card\'s Pay Off Balance by Date target', () => {
+    const payOff = { goal_type: 'TBD' as const, category_group_name: 'Credit Card Payments', internal: false };
+    expect(buildGoalPatch(payOff, { goalTarget: 0 })).toEqual({ goal_target: 0 });
+    expect(code(() => buildGoalPatch(monthly, { goalTarget: 0 }))).toBe(400);
+    expect(code(() => buildGoalPatch({ ...payOff, goal_type: 'MF' as const }, { goalTarget: 0 }))).toBe(400);
   });
 
   it('refuses to flatten an every-N-months goal unless --replace-goal', () => {

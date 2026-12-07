@@ -1,102 +1,69 @@
-import { Command } from 'commander';
-import { createInterface } from 'readline';
-import { auth } from '../lib/auth.js';
-import { outputJson } from '../lib/output.js';
-import { client } from '../lib/api-client.js';
+import { Command, Option } from 'commander';
+import { createInterface } from 'node:readline';
 import { withErrorHandling } from '../lib/command-utils.js';
-import { YnabCliError } from '../lib/errors.js';
+import { readInputText } from '../lib/input.js';
+import { addExamples, addOptions } from '../lib/options.js';
+import { authStatus, login, logout, SYSTEM_HELP } from '../lib/operations/system.js';
+import { outputJson } from '../lib/output.js';
 
-function readTokenFromStdin(): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let data = '';
-    process.stdin.setEncoding('utf8');
-    process.stdin.on('data', (chunk) => { data += chunk; });
-    process.stdin.on('end', () => resolve(data.trim()));
-    process.stdin.on('error', reject);
+/** The one prompt in the CLI, and only for a person at a terminal. */
+function promptForToken(): Promise<string> {
+  return new Promise((resolve) => {
+    const rl = createInterface({ input: process.stdin, output: process.stderr });
+    rl.question('YNAB personal access token: ', (answer) => {
+      rl.close();
+      resolve(answer);
+    });
   });
 }
 
-function promptForToken(): Promise<string> {
-  return new Promise((resolve) => {
-    const rl = createInterface({
-      input: process.stdin,
-      output: process.stderr,
-    });
-    rl.question('Enter YNAB Personal Access Token: ', (answer) => {
-      rl.close();
-      resolve(answer.trim());
-    });
-  });
+async function readToken(flag: string | undefined): Promise<string> {
+  if (flag !== undefined) return flag;
+  if (!process.stdin.isTTY) return readInputText('-', 'stdin');
+  return promptForToken();
 }
 
 export function createAuthCommand(): Command {
-  const cmd = new Command('auth').description('Authentication management');
+  const cmd = new Command('auth').description(SYSTEM_HELP.authGroup);
 
-  cmd
-    .command('login')
-    .description('Configure access token')
-    .option('-t, --token <token>', 'YNAB Personal Access Token')
-    .action(
-      withErrorHandling(async (options: { token?: string }) => {
-        let token: string;
+  const loginCmd = cmd.command('login').description(SYSTEM_HELP.login);
+  addOptions(loginCmd, new Option('-t, --token <token>', SYSTEM_HELP.token));
+  addExamples(
+    loginCmd,
+    ['ynab auth login --token "$YNAB_TOKEN"', 'printf %s "$YNAB_TOKEN" | ynab auth login', 'ynab auth login'],
+    'Agents and scripts pass --token or pipe the token on stdin. Only a person at a terminal is\n' +
+      'asked for it. Returns { authenticated: true, credential: "keychain", user: { id } }.'
+  );
+  loginCmd.action(
+    withErrorHandling(async (options: { token?: string }) => {
+      outputJson(await login({ token: await readToken(options.token) }));
+    })
+  );
 
-        if (options.token) {
-          token = options.token.trim();
-        } else if (!process.stdin.isTTY) {
-          token = await readTokenFromStdin();
-        } else {
-          token = await promptForToken();
-        }
+  const status = cmd.command('status').description(SYSTEM_HELP.status);
+  addExamples(
+    status,
+    ['ynab auth status'],
+    'Returns { authenticated, credential, user }: credential is "keychain", "environment" or null, and\n' +
+      'user is { id } or null. Exits 0 whether or not a token works; read "authenticated".'
+  );
+  status.action(
+    withErrorHandling(async () => {
+      outputJson(await authStatus());
+    })
+  );
 
-        if (!token) {
-          throw new YnabCliError('Access token cannot be empty', 400);
-        }
-        await auth.setAccessToken(token);
-        client.clearApi();
-
-        try {
-          const user = await client.getUser();
-          outputJson({
-            message: 'Successfully authenticated',
-            user: { id: user?.id },
-          });
-        } catch (error) {
-          await auth.deleteAccessToken();
-          client.clearApi();
-          throw error;
-        }
-      })
-    );
-
-  cmd
-    .command('status')
-    .description('Check authentication status')
-    .action(
-      withErrorHandling(async () => {
-        const status = await client.checkAuthentication();
-
-        if (!status.authenticated) {
-          outputJson({
-            authenticated: false,
-            message: status.credentialPresent ? 'Token exists but is invalid' : 'Not authenticated',
-          });
-          return;
-        }
-
-        outputJson({ authenticated: true, user: { id: status.user?.id } });
-      })
-    );
-
-  cmd
-    .command('logout')
-    .description('Remove stored credentials')
-    .action(
-      withErrorHandling(async () => {
-        await auth.logout();
-        client.clearApi();
-        outputJson({ message: 'Successfully logged out' });
-      })
-    );
+  const logoutCmd = cmd.command('logout').description(SYSTEM_HELP.logout);
+  addExamples(
+    logoutCmd,
+    ['ynab auth logout'],
+    'Returns { logged_out: true, credential_removed }: whether a keychain token was there to remove.'
+  );
+  logoutCmd.action(
+    withErrorHandling(async () => {
+      outputJson(await logout());
+    })
+  );
 
   return cmd;
 }

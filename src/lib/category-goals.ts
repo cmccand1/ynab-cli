@@ -94,7 +94,8 @@ export function checkGoalInput(o: GoalOptions): void {
   }
 
   if (o.goalTarget !== undefined) {
-    if (!(typeof o.goalTarget === 'number' && o.goalTarget > 0)) {
+    // 0 is valid only for a credit card's Pay Off Balance by Date target; buildGoalPatch checks that
+    if (!(typeof o.goalTarget === 'number' && o.goalTarget >= 0)) {
       throw new YnabCliError(`Goal target must be a number greater than 0 (got ${o.goalTarget}).`, 400, {
         hint: `To remove the goal instead: ${CLEAR_EXAMPLE}`,
       });
@@ -137,8 +138,26 @@ function describeCadence(c: CurrentCategory): string {
   return `every ${c.goal_cadence_frequency ?? 1} ${unit}`;
 }
 
-function isCardOrLoan(c: CurrentCategory): boolean {
-  return c.internal || c.goal_type === 'DEBT' || c.category_group_name === 'Credit Card Payments';
+const isCardPayment = (c: CurrentCategory): boolean => c.category_group_name === 'Credit Card Payments';
+
+const SHAPING_INPUTS = {
+  goalFrequency: 'goal frequency',
+  goalTargetDate: 'goal target date',
+  goalMode: 'goal mode',
+} as const;
+
+/**
+ * The goal inputs the API does not take for this kind of category (models/ExistingCategory.d.ts):
+ * no frequency or mode for credit card payment categories, and none of the three for a
+ * category paired to a loan account. Internal categories are refused all three, untested.
+ */
+function unsupportedInputs(c: CurrentCategory): { what: string; inputs: (keyof typeof SHAPING_INPUTS)[] } | null {
+  if (c.internal) return { what: 'an internal category', inputs: ['goalFrequency', 'goalTargetDate', 'goalMode'] };
+  if (c.goal_type === 'DEBT') {
+    return { what: 'a category paired to a loan account', inputs: ['goalFrequency', 'goalTargetDate', 'goalMode'] };
+  }
+  if (isCardPayment(c)) return { what: 'a credit card payment category', inputs: ['goalFrequency', 'goalMode'] };
+  return null;
 }
 
 /** The goal as it stands, for the dry run. goal_target is in milliunits, like every result. */
@@ -167,13 +186,19 @@ export function buildGoalPatch(current: CurrentCategory, o: GoalOptions): Catego
     return patch;
   }
 
-  const shapesGoal = o.goalFrequency !== undefined || o.goalTargetDate !== undefined || o.goalMode !== undefined;
-  if (shapesGoal && isCardOrLoan(current)) {
+  const limits = unsupportedInputs(current);
+  const refused = limits?.inputs.filter((input) => o[input] !== undefined) ?? [];
+  if (limits && refused.length > 0) {
+    const names = refused.map((input) => SHAPING_INPUTS[input]).join(' and ');
+    throw new YnabCliError(`The API cannot set the ${names} of ${limits.what}.`, 400, {
+      hint: 'Change it in the YNAB app. Setting the goal target and clearing the goal still work here.',
+    });
+  }
+  if (o.goalTarget === 0 && !(isCardPayment(current) && current.goal_type === 'TBD')) {
     throw new YnabCliError(
-      'The goal frequency, target date and mode of credit card payment, loan and internal categories ' +
-        'cannot be changed through the API.',
+      'Goal target must be a number greater than 0. Only a credit card\'s "Pay Off Balance by Date" target takes 0.',
       400,
-      { hint: 'Change them in the YNAB app. Setting the goal target and clearing the goal still work here.' }
+      { hint: `To remove the goal instead: ${CLEAR_EXAMPLE}` }
     );
   }
 

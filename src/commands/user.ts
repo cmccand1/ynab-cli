@@ -1,20 +1,19 @@
 import { Command } from 'commander';
-import { client } from '../lib/api-client.js';
-import { outputJson } from '../lib/output.js';
 import { withErrorHandling } from '../lib/command-utils.js';
+import { addExamples } from '../lib/options.js';
+import { getUserInfo, SYSTEM_HELP } from '../lib/operations/system.js';
+import { outputJson } from '../lib/output.js';
 
 export function createUserCommand(): Command {
-  const cmd = new Command('user').description('User information');
+  const cmd = new Command('user').description('The YNAB user the access token belongs to');
 
-  cmd
-    .command('info')
-    .description('Get authenticated user information')
-    .action(
-      withErrorHandling(async () => {
-        const user = await client.getUser();
-        outputJson(user);
-      })
-    );
+  const info = cmd.command('info').description(SYSTEM_HELP.userInfo);
+  addExamples(info, ['ynab user info']);
+  info.action(
+    withErrorHandling(async () => {
+      outputJson(await getUserInfo());
+    })
+  );
 
   return cmd;
 }

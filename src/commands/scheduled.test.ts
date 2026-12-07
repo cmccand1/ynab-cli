@@ -394,6 +394,15 @@ describe('ynab scheduled update', () => {
     expect(mock.updateScheduledTransaction).not.toHaveBeenCalled();
   });
 
+  it('refuses to update a split schedule, whose lines the API cannot write', async () => {
+    mock.getScheduledTransaction.mockResolvedValue(
+      schedule({ subtransactions: [{ id: 'l1', amount: -10000, deleted: false }, { id: 'l2', amount: -8990, deleted: false }] })
+    );
+    const error = await expectCliError(() => run('update', SCHEDULED, '--memo', 'x'), 409);
+    expect(error.hint).toContain('YNAB app');
+    expect(mock.updateScheduledTransaction).not.toHaveBeenCalled();
+  });
+
   it('keeps every field that was not passed, because the PUT replaces the whole record', async () => {
     await run('update', SCHEDULED, '--amount', '-29');
     expect(mock.updateScheduledTransaction).toHaveBeenCalledWith(
@@ -587,6 +596,25 @@ describe('ynab scheduled delete', () => {
     expect(error.detail).toContain('moved from 2025-05-15 to 2026-07-15');
     expect(error.hint).toContain('again is safe');
     expect(out).not.toHaveBeenCalled();
+  });
+
+  it('deletes a split schedule without the reset, which would remove its lines', async () => {
+    const split = {
+      ...old,
+      subtransactions: [
+        { id: 'l1', amount: -10000, deleted: false },
+        { id: 'l2', amount: -8990, deleted: false },
+      ],
+    };
+    mock.getScheduledTransaction.mockResolvedValue(split);
+    const error = await expectCliError(() => run('delete', SCHEDULED, '--yes'), 502);
+    expect(mock.updateScheduledTransaction).not.toHaveBeenCalled();
+    expect(mock.deleteScheduledTransaction).toHaveBeenCalledTimes(1);
+    expect(error.hint).toContain('split schedule');
+
+    mock.getScheduledTransaction.mockResolvedValueOnce(split).mockResolvedValueOnce({ ...split, deleted: true });
+    await run('delete', SCHEDULED, '--yes');
+    expect(mock.updateScheduledTransaction).not.toHaveBeenCalled();
   });
 
   it('says what was already changed when the delete fails after the date reset', async () => {

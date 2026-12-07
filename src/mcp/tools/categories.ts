@@ -47,11 +47,16 @@ export const categoryTools: ToolDefinition[] = [
     name: 'create_category',
     cli: 'categories create',
     description:
-      'Create a category in an existing category group. Fails if the group already has a category with that name',
+      'Create a category in an existing category group, optionally with a goal. Fails if the group already has ' +
+      'a category with that name, and (statusCode 502) if YNAB creates the category without its goal',
     params: {
       name: z.string().describe(CATEGORY_HELP.createName),
       group: z.string().describe(CATEGORY_HELP.createGroup),
       note: z.string().optional().describe(CATEGORY_HELP.createNote),
+      goalTarget: z.number().optional().describe(CATEGORY_HELP.goalTarget),
+      goalFrequency: z.enum(GOAL_FREQUENCIES).optional().describe(CATEGORY_HELP.goalFrequency),
+      goalTargetDate: z.string().optional().describe(CATEGORY_HELP.createGoalTargetDate),
+      goalMode: z.enum(GOAL_MODES).optional().describe(CATEGORY_HELP.goalMode),
       ...budgetParam,
       ...dryRunParam,
     },

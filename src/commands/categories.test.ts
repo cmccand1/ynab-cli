@@ -224,6 +224,55 @@ describe('ynab categories create', () => {
     );
   });
 
+  it('creates a category with a goal, and checks the goal was applied', async () => {
+    mock.createCategory.mockResolvedValue({
+      id: CATEGORY_2,
+      name: 'Car Insurance',
+      goal_type: 'NEED',
+      goal_target: 600000,
+      goal_cadence: 13,
+      goal_cadence_frequency: 1,
+      goal_target_date: '2027-01-15',
+    });
+    await run(
+      'create', '--name', 'Car Insurance', '--group', GROUP_2,
+      '--goal-target', '600', '--goal-frequency', 'yearly', '--goal-target-date', '2027-01-15'
+    );
+    expect(mock.createCategory).toHaveBeenCalledWith(
+      {
+        category: {
+          name: 'Car Insurance',
+          category_group_id: GROUP_2,
+          goal_target: 600000,
+          goal_target_date: '2027-01-15',
+          goal_frequency: 'yearly',
+        },
+      },
+      undefined
+    );
+    expect(out).toHaveBeenCalledWith(expect.objectContaining({ id: CATEGORY_2 }));
+  });
+
+  it('fails, naming the new category, when YNAB creates it without the goal', async () => {
+    mock.createCategory.mockResolvedValue({ id: CATEGORY_2, name: 'Streaming', goal_type: null, goal_target: null });
+    const error = await expectCliError(
+      () => run('create', '--name', 'Streaming', '--group', GROUP_2, '--goal-target', '15.99'),
+      502
+    );
+    expect(error.detail).toContain(CATEGORY_2);
+    expect(error.hint).toContain('Do not create it again');
+  });
+
+  it('refuses goal input that cannot work before any request', async () => {
+    await expectCliError(() => run('create', '--name', 'X', '--group', GROUP_2, '--goal-frequency', 'yearly'), 400);
+    await expectCliError(
+      () => run('create', '--name', 'X', '--group', GROUP_2, '--goal-target-date', '2027-01-01'),
+      400
+    );
+    await expectCliError(() => run('create', '--name', 'X', '--group', GROUP_2, '--goal-target', '0'), 400);
+    expect(mock.createCategory).not.toHaveBeenCalled();
+  });
+
   it('refuses a duplicate name in the same group', async () => {
     const error = await expectCliError(() => run('create', '--name', 'Groceries', '--group', 'Everyday'), 409);
     expect(error.detail).toContain(CATEGORY);
@@ -459,11 +508,15 @@ describe('ynab categories update', () => {
   it('refuses goal input that can never work before any request', async () => {
     await expectCliError(() => update('--goal-frequency', 'yearly'), 400);
     await expectCliError(() => update('--goal-frequency', 'weekly', '--goal-target-date', '2026-12-20'), 400);
-    await expectCliError(() => update('--goal-target', '0'), 400);
     await expectCliError(() => update('--goal-target', '-5'), 400);
     await expectCliError(() => update('--goal-target', '10.12345'), 400);
     await expectCliError(() => update('--goal-target-date', '12/20/2026'), 400);
     expect(mock.getCategory).not.toHaveBeenCalled();
+    expect(mock.updateCategory).not.toHaveBeenCalled();
+  });
+
+  it('refuses a goal target of 0 on a category that is not a card\'s pay-off target, without writing', async () => {
+    await expectCliError(() => update('--goal-target', '0'), 400);
     expect(mock.updateCategory).not.toHaveBeenCalled();
   });
 

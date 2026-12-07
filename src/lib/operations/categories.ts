@@ -40,13 +40,15 @@ export const CATEGORY_HELP = {
   note: `Category note; ${CLEAR_WITH_EMPTY}`,
   moveToGroup: 'Move the category to this category group (ID or exact name)',
   goalTarget:
-    'Goal target in currency units, greater than 0. ' +
+    'Goal target in currency units, greater than 0 (0 only for a credit card\'s "Pay Off Balance by Date" target). ' +
     'On a category with no goal, YNAB creates a monthly "Needed for Spending" goal',
   goalFrequency:
     'Make the goal a "Needed for Spending" goal that repeats at this frequency, replacing the current goal. ' +
     'Yearly needs a goal target date; weekly cannot take one',
   goalTargetDate:
     'Date a monthly or yearly goal is next due, or the target date of another goal (YYYY-MM-DD); pass "" to remove it',
+  createGoalTargetDate:
+    'Date a monthly or yearly goal is next due (YYYY-MM-DD); yearly goals need one, weekly goals cannot take one',
   goalMode:
     'For "Needed for Spending" goals: set-aside asks for the full target every period, ' +
     'refill only tops the balance up to the target',
@@ -153,7 +155,7 @@ function refuseDuplicateGroupName(groups: Group[], name: string, exceptId?: stri
   }
 }
 
-export interface CategoryCreateOptions {
+export interface CategoryCreateOptions extends Omit<GoalOptions, 'clearGoal' | 'replaceGoal'> {
   name: string;
   /** Category group ID or name */
   group: string;
@@ -162,10 +164,30 @@ export interface CategoryCreateOptions {
   dryRun?: boolean;
 }
 
+/** A category that does not exist yet, as the goal checks see it: no goal. */
+const newCategory = (groupName: string) => ({
+  goal_type: null,
+  goal_cadence: null,
+  goal_cadence_frequency: null,
+  goal_target: null,
+  goal_target_date: null,
+  goal_needs_whole_amount: null,
+  goal_day: null,
+  category_group_name: groupName,
+  internal: false,
+});
+
 export async function createCategory(o: CategoryCreateOptions) {
   const name = cleanName(o.name, 'Category');
   const note = o.note?.trim();
   const wantedGroup = requireGroup(o.group);
+  const goalInput: GoalOptions = {
+    goalTarget: o.goalTarget,
+    goalFrequency: o.goalFrequency,
+    goalTargetDate: o.goalTargetDate,
+    goalMode: o.goalMode,
+  };
+  checkGoalInput(goalInput);
 
   const { category_groups } = await client.getCategories(o.budget);
   const group = await findGroup(category_groups, wantedGroup, o.budget);
@@ -178,11 +200,25 @@ export async function createCategory(o: CategoryCreateOptions) {
     );
   }
 
-  const body = { category: { name, category_group_id: group.id, ...(note ? { note } : {}) } };
+  const goal = hasGoalOptions(goalInput) ? buildGoalPatch(newCategory(group.name), goalInput) : {};
+  const body = { category: { name, category_group_id: group.id, ...(note ? { note } : {}), ...goal } };
   if (o.dryRun) {
     return dryRunResult([await planRequest('POST', '/categories', body, o.budget)]);
   }
-  return client.createCategory(body, o.budget);
+  const result = await client.createCategory(body, o.budget);
+  const problems = verifyGoalApplied(goal, result);
+  if (problems.length > 0) {
+    throw new YnabCliError(
+      `YNAB created category ${result.id} but did not apply its goal (${problems.join('; ')}).`,
+      502,
+      {
+        hint:
+          'Do not create it again. Set the goal on the new category: ' +
+          `ynab categories update ${result.id} --goal-target <amount> (see "ynab categories update --help").`,
+      }
+    );
+  }
+  return result;
 }
 
 export async function createCategoryGroup(o: { name: string; budget?: string; dryRun?: boolean }) {

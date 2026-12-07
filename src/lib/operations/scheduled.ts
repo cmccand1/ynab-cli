@@ -208,6 +208,10 @@ const UPDATABLE = [
   'flagColor',
 ] as const;
 
+/** The live lines of a split schedule; the API cannot write them (SaveScheduledTransaction has none). */
+const splitLines = (schedule: ScheduledTransaction): number =>
+  (schedule.subtransactions ?? []).filter((line) => !line.deleted).length;
+
 export async function updateScheduledTransaction(o: ScheduledUpdateOptions) {
   if (UPDATABLE.every((key) => o[key] === undefined)) {
     throw new YnabCliError('Nothing to update.', 400, {
@@ -223,6 +227,13 @@ export async function updateScheduledTransaction(o: ScheduledUpdateOptions) {
     throw new YnabCliError(`Scheduled transaction ${o.id} is deleted.`, 404, {
       hint: 'Run "ynab scheduled list" for the scheduled transactions that exist.',
     });
+  }
+  if (splitLines(existing) > 0) {
+    throw new YnabCliError(
+      `Scheduled transaction ${o.id} is split into ${splitLines(existing)} lines, and the YNAB API cannot write the lines of a scheduled transaction: an update would remove them.`,
+      409,
+      { hint: 'Change it in the YNAB app. Nothing was sent.' }
+    );
   }
 
   const changes = await buildSharedWriteFields(o);
@@ -273,9 +284,12 @@ export async function deleteScheduledTransaction(o: ScheduledDeleteOptions) {
 
   // YNAB answers 200 to the delete of a schedule whose first date has passed (one that has
   // already produced transactions) and keeps it. Moving the first date up to the next one
-  // makes the delete stick.
+  // makes the delete stick. That PUT would drop the lines of a split schedule, so a split
+  // schedule is deleted without it, and the follow-up read says whether that worked.
   const reset: ynab.PutScheduledTransactionWrapper | undefined =
-    existing.date_first !== existing.date_next ? { scheduled_transaction: unchangedBody(existing) } : undefined;
+    existing.date_first !== existing.date_next && splitLines(existing) === 0
+      ? { scheduled_transaction: unchangedBody(existing) }
+      : undefined;
 
   if (o.dryRun) {
     const requests: PlannedRequest[] = [];
@@ -306,7 +320,12 @@ export async function deleteScheduledTransaction(o: ScheduledDeleteOptions) {
     throw new YnabCliError(
       `YNAB accepted the delete of scheduled transaction ${o.id} but it still exists.${moved}`,
       502,
-      { hint: 'Deleting it again is safe. If it is still there afterwards, delete it in the YNAB app.' }
+      {
+        hint:
+          splitLines(existing) > 0
+            ? 'It is a split schedule whose first date has passed, which the API cannot delete without removing its lines first. Delete it in the YNAB app.'
+            : 'Deleting it again is safe. If it is still there afterwards, delete it in the YNAB app.',
+      }
     );
   }
   return deleted;
