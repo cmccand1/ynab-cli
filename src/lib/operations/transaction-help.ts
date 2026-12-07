@@ -30,7 +30,7 @@ export const TX_HELP = {
   split:
     'Split one transaction into lines (subtransactions), each with its own amount and category. The ' +
     'line amounts must add up to the transaction amount; a transaction that is already split can ' +
-    'only be replaced, which needs force',
+    'only be replaced by a new one, which the force option allows',
   batchUpdate:
     'Update many transactions in one request. Each item names a transaction by id (or import_id) and ' +
     'carries only the fields to change, under YNAB\'s field names, with IDs rather than names and ' +
@@ -39,8 +39,8 @@ export const TX_HELP = {
     'Create many transactions in one request. Each item uses YNAB\'s field names (account_id, date, ' +
     'amount, ...), with IDs rather than names and amounts in currency units',
   approve:
-    'Approve unapproved transactions in bulk: the IDs given, or those matching the filters, or every ' +
-    'unapproved transaction in the budget when "all" is set',
+    'Approve unapproved transactions in bulk: the IDs given, those matching the filters, or every ' +
+    'unapproved transaction in the budget',
   search:
     'Find transactions whose memo or payee name contains a text, or whose amount is exactly a value; ' +
     'the other filters narrow the search further. Without a date filter the whole history of the ' +
@@ -92,8 +92,8 @@ export const TX_HELP = {
     "Allow import_id on bank-linked accounts. The feed's copies of those transactions will then be " +
     'added as duplicates instead of merging',
 
-  ids: 'Transaction IDs to approve. Cannot be combined with filters or with "all"',
-  all: 'Approve every unapproved transaction in the budget. Needed when no IDs and no filters are given',
+  ids: 'Transaction IDs to approve. Give IDs or filters, not both',
+  all: 'Approve every unapproved transaction in the budget. Needed when neither IDs nor filters are given',
 
   searchMemo: 'Only transactions whose memo contains this text (case-insensitive)',
   searchPayeeName: 'Only transactions whose payee name contains this text (case-insensitive)',
@@ -102,6 +102,5 @@ export const TX_HELP = {
   top: 'Keep the largest payees and categories up to this number; the rest are added up as "(other)"',
 
   days: 'Largest date difference, in days, between the transaction and a candidate',
-  findSince:
-    'Only candidates on or after this date (YYYY-MM-DD). By default the search starts that many days before the transaction',
+  findSince: 'Only candidates on or after this date (YYYY-MM-DD). It narrows the window of days; it cannot widen it',
 } as const;

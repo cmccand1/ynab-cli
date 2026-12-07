@@ -518,7 +518,7 @@ describe('ynab accounts reconcile', () => {
     });
     await expectCliError(() => reconcile('--balance', '90', '--adjust'), 429);
     const first = err.mock.calls[0][0];
-    expect(first.detail).toContain(`the adjustment transaction ${TRANSACTION} was created`);
+    expect(first.detail).toContain(`adjustment transaction ${TRANSACTION} created; 0 of 501 cleared transactions`);
     expect(first.detail).toContain('Too many requests');
     expect(first.hint).toContain('again is safe');
 
@@ -531,7 +531,7 @@ describe('ynab accounts reconcile', () => {
         throw { error: { id: '500', name: 'internal_server_error', detail: 'Server error' } };
       });
     await expectCliError(() => reconcile('--balance', '100'), 500);
-    expect(err.mock.calls[0][0].detail).toContain('500 of 501 cleared transactions were marked reconciled');
+    expect(err.mock.calls[0][0].detail).toContain('Already applied: 500 of 501 cleared transactions marked reconciled');
   });
 
   it('passes the error through untouched when the first write fails', async () => {

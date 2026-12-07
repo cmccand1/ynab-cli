@@ -20,7 +20,8 @@ export const categoryTools: ToolDefinition[] = [
     name: 'list_categories',
     cli: 'categories list',
     description:
-      'List category groups, each with its categories in a "categories" array (amounts are for the current month). With flat, list the categories themselves; fields and limit then apply to the categories',
+      'List category groups, each with its categories in a "categories" array (amounts are for the ' +
+      'current month). With flat, list the categories themselves; fields and limit then apply to the categories',
     params: {
       ...budgetParam,
       ...activeParam,
@@ -82,7 +83,8 @@ export const categoryTools: ToolDefinition[] = [
       'Rename a category, change its note, move it to another group, or set, reshape or remove its goal (target). ' +
       'Goals: the YNAB API can create or replace a "Needed for Spending" goal that repeats monthly, weekly or yearly, ' +
       'set its target, next due date and mode, or remove it. It cannot set other goal types, "every N months" ' +
-      'cadences, the weekday of a weekly goal, or hide a category. Fails (statusCode 502) if YNAB does not apply a goal change',
+      'cadences, the weekday of a weekly goal, or hide a category. Fails (statusCode 502) if YNAB does not ' +
+      'apply a goal change',
     params: {
       category: z.string().describe(HELP.category),
       name: z.string().optional().describe(CATEGORY_HELP.name),
@@ -103,7 +105,8 @@ export const categoryTools: ToolDefinition[] = [
     name: 'update_month_category',
     cli: 'categories budget',
     description:
-      'Set the amount assigned to a category in one month. The amount is the new total for that month in currency units, not a change to it',
+      'Set the amount assigned to a category in one month. ' +
+      'The amount is the new total for that month in currency units, not a change to it',
     params: {
       category: z.string().describe(HELP.category),
       month: z.string().describe(CATEGORY_HELP.budgetMonth),

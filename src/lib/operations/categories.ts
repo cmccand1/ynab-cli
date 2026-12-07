@@ -25,9 +25,12 @@ const GROUP_NAME_MAX = 50;
 
 /** Wording shared by this resource's CLI flags and MCP parameters. */
 export const CATEGORY_HELP = {
-  flat: 'Return one row per category instead of one per group; each row carries category_group_id and category_group_name',
+  flat:
+    'Return one row per category instead of one per group; ' +
+    'each row carries category_group_id and category_group_name',
   viewMonth:
-    'Show the amounts (budgeted, activity, balance) of this budget month (YYYY-MM, or "current") instead of the current month',
+    'Show the amounts (budgeted, activity, balance) of this budget month (YYYY-MM, or "current") ' +
+    'instead of the current month',
   createName: 'Category name',
   createGroup: 'Category group to create the category in (ID or exact name)',
   createNote: 'Category note',
@@ -37,19 +40,23 @@ export const CATEGORY_HELP = {
   note: `Category note; ${CLEAR_WITH_EMPTY}`,
   moveToGroup: 'Move the category to this category group (ID or exact name)',
   goalTarget:
-    'Goal target in currency units, greater than 0. On a category with no goal, YNAB creates a monthly "Needed for Spending" goal',
+    'Goal target in currency units, greater than 0. ' +
+    'On a category with no goal, YNAB creates a monthly "Needed for Spending" goal',
   goalFrequency:
-    'Make the goal a "Needed for Spending" goal that repeats at this frequency, replacing the current goal. Yearly needs a goal target date; weekly cannot take one',
+    'Make the goal a "Needed for Spending" goal that repeats at this frequency, replacing the current goal. ' +
+    'Yearly needs a goal target date; weekly cannot take one',
   goalTargetDate:
     'Date a monthly or yearly goal is next due, or the target date of another goal (YYYY-MM-DD); pass "" to remove it',
   goalMode:
-    'For "Needed for Spending" goals: set-aside asks for the full target every period, refill only tops the balance up to the target',
+    'For "Needed for Spending" goals: set-aside asks for the full target every period, ' +
+    'refill only tops the balance up to the target',
   clearGoal: 'Remove the goal. Nothing is written if the category has none',
   replaceGoal:
     'Let a goal frequency replace an "every N months" or "every N years" goal, which the API cannot recreate',
   budgetMonth: 'Budget month to assign in (YYYY-MM, or "current")',
   budgetAmount:
-    'Total assigned to the category for the month, in currency units. It replaces the current amount; it is not added to it',
+    'Total assigned to the category for the month, in currency units. ' +
+    'It replaces the current amount; it is not added to it',
 } as const;
 
 export interface CategoryListOptions extends ListOutputOptions {
@@ -264,10 +271,16 @@ export async function updateCategory(o: CategoryUpdateOptions) {
   const result = await client.updateCategory(id, body, o.budget);
   const problems = verifyGoalApplied(goal, result);
   if (problems.length > 0) {
+    // One request carried everything, so the caller needs to know what did go through
+    const alsoSent = Object.keys(fields).length > 0;
     throw new YnabCliError(
       `YNAB accepted the request but did not apply the goal change (${problems.join('; ')}).`,
       502,
-      { hint: `Check the category in the YNAB app, or run: ynab categories view ${id}` }
+      {
+        hint:
+          (alsoSent ? 'The name, note or group change sent with it was accepted. ' : '') +
+          `Running it again is safe. Check the category in the YNAB app, or run: ynab categories view ${id}`,
+      }
     );
   }
   return result;

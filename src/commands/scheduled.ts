@@ -13,7 +13,7 @@ import {
   type ScheduleFrequency,
   type ScheduledDeleteOptions,
 } from '../lib/operations/scheduled.js';
-import { CLEAR_WITH_EMPTY, HELP } from '../lib/option-help.js';
+import { HELP } from '../lib/option-help.js';
 import {
   activeOption,
   addExamples,
@@ -48,14 +48,13 @@ interface WriteFlags {
   dryRun?: boolean;
 }
 
-function writeInput({ payeeId, categoryId, ...flags }: WriteFlags) {
+function writeInput<T extends WriteFlags>({ payeeId, categoryId, ...flags }: T) {
   return { ...flags, payee: pick(flags.payee, payeeId), category: pick(flags.category, categoryId) };
 }
 
 /** The fields of a scheduled transaction: all four basics required on create, everything optional on update. */
 function addWriteOptions(command: Command, mode: 'create' | 'update'): Command {
   const update = mode === 'update';
-  const clearable = (text: string): string => (update ? `${text}; ${CLEAR_WITH_EMPTY}` : text);
   const basics = [
     new Option('--account <id-or-name>', HELP.account),
     dateOption(update ? SCHEDULED_HELP.nextDate : SCHEDULED_HELP.firstDate),
@@ -70,10 +69,10 @@ function addWriteOptions(command: Command, mode: 'create' | 'update'): Command {
   return addOptions(
     command,
     ...basics,
-    new Option('--payee <id-or-name>', clearable(HELP.payee)),
+    new Option('--payee <id-or-name>', update ? SCHEDULED_HELP.updatePayee : SCHEDULED_HELP.createPayee),
     new Option('--payee-name <name>', HELP.payeeName),
-    new Option('--category <id-or-name>', clearable(HELP.category)),
-    new Option('--memo <memo>', clearable(HELP.memo)),
+    new Option('--category <id-or-name>', update ? SCHEDULED_HELP.updateCategory : HELP.category),
+    new Option('--memo <memo>', update ? SCHEDULED_HELP.updateMemo : HELP.memo),
     flagColorOption(update),
     deprecatedOption('--payee-id <id>', '--payee'),
     deprecatedOption('--category-id <id>', '--category'),
@@ -83,9 +82,7 @@ function addWriteOptions(command: Command, mode: 'create' | 'update'): Command {
 }
 
 export function createScheduledCommand(): Command {
-  const cmd = new Command('scheduled').description(
-    'List, create, change and delete scheduled (upcoming and repeating) transactions'
-  );
+  const cmd = new Command('scheduled').description(SCHEDULED_HELP.group);
   // A schedule's date must be in the future, so the examples use next month, not a fixed date
   const nextMonth = addDays(monthRange('current').until, 1);
 
@@ -123,7 +120,7 @@ export function createScheduledCommand(): Command {
       `ynab scheduled create --account <account-id> --date ${nextMonth} --amount -21.48 --frequency yearly --payee-name "Domain Registrar" --memo "Renewal"`,
       `ynab scheduled create --account Checking --date ${nextMonth} --amount 500 --frequency never --payee-name "Tax refund" --dry-run`,
     ],
-    SCHEDULED_HELP.createLimits
+    `${SCHEDULED_HELP.createLimits}.`
   );
   create.action(
     withErrorHandling(

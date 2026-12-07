@@ -6,6 +6,7 @@ import { parseDate, todayDate } from '../dates.js';
 import { dryRunResult, planRequest, type PlannedRequest } from '../dry-run.js';
 import { describeError, YnabCliError } from '../errors.js';
 import { onlyActive, shapeItem, shapeList, validateListOptions, type ListOutputOptions } from '../list.js';
+import { CLEAR_WITH_EMPTY, HELP } from '../option-help.js';
 import {
   buildSharedWriteFields,
   checkSharedWriteInput,
@@ -26,24 +27,33 @@ const MAX_YEARS_AHEAD = 5;
 
 /** Wording shared by the `ynab scheduled` commands and their MCP tools. */
 export const SCHEDULED_HELP = {
+  group: 'List, create, change and delete scheduled (upcoming and repeating) transactions',
+
   list:
     'List scheduled transactions: the upcoming and repeating transactions YNAB enters on their dates. ' +
-    'Deleted ones are only returned by a delta request',
-  view: 'Show one scheduled transaction',
+    'Each has its next date (date_next), frequency, amount, account, payee and category',
+  view:
+    'Show one scheduled transaction: its first and next date, frequency, amount, account, payee and category, ' +
+    'plus the subtransactions of a split',
   create:
-    'Create a scheduled transaction, which YNAB enters on its date, once or on a repeating schedule. ' +
-    `The first date must be in the future and at most ${MAX_YEARS_AHEAD} years ahead`,
+    `Create a scheduled transaction: YNAB enters it on its first date (in the future, at most ${MAX_YEARS_AHEAD} years ahead) ` +
+    'and then again at the chosen frequency. Returns the scheduled transaction',
   createLimits:
-    'The YNAB API cannot create a split scheduled transaction and does not accept a credit card payment category. ' +
-    "For a transfer, pass the other account's transfer payee (transfer_payee_id in the account) as the payee.",
+    'The YNAB API cannot create a split scheduled transaction and does not accept a credit card payment category',
   update:
-    'Change a scheduled transaction. Only what is passed changes; everything else is kept as it is',
+    'Change a scheduled transaction and return it as saved: only what is passed changes, the rest is kept. ' +
+    'An empty string clears the payee, category, memo or flag color',
   delete:
-    'Delete a scheduled transaction. One that has already produced transactions is first moved to its next date ' +
-    '(YNAB otherwise keeps it), and the delete is checked afterwards',
+    'Delete a scheduled transaction and return it. One that has already produced transactions is first moved ' +
+    'to its next date, because YNAB otherwise keeps it; the delete is then checked',
+
   firstDate: `First date as YYYY-MM-DD: in the future and at most ${MAX_YEARS_AHEAD} years ahead`,
   nextDate: `Next date as YYYY-MM-DD: in the future and at most ${MAX_YEARS_AHEAD} years ahead`,
   frequency: 'How often it repeats; never means it happens once',
+  createPayee: `${HELP.payee}. For a transfer, pass the transfer_payee_id of the other account`,
+  updatePayee: `${HELP.payee}; ${CLEAR_WITH_EMPTY}. For a transfer, pass the transfer_payee_id of the other account`,
+  updateCategory: `${HELP.category}; ${CLEAR_WITH_EMPTY}`,
+  updateMemo: `${HELP.memo}; ${CLEAR_WITH_EMPTY}`,
 } as const;
 
 type ScheduledTransaction = ynab.ScheduledTransactionDetail;
@@ -220,9 +230,8 @@ export async function updateScheduledTransaction(o: ScheduledUpdateOptions) {
   const body: ynab.PutScheduledTransactionWrapper = {
     scheduled_transaction: {
       ...current,
+      // A payee name arrives with payee_id: null, without which YNAB keeps the old payee
       ...changes,
-      // YNAB looks a payee name up only when the payee ID is null; otherwise it keeps the ID
-      ...(changes.payee_name !== undefined ? { payee_id: null } : {}),
       frequency: o.frequency ?? current.frequency,
     },
   };

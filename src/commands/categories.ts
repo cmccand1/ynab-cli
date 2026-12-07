@@ -44,7 +44,8 @@ export function createCategoriesCommand(): Command {
   const list = cmd
     .command('list')
     .description(
-      'List category groups, each with its categories in a "categories" array (amounts are for the current month). With --flat, list the categories themselves'
+      'List category groups, each with its categories in a "categories" array (amounts are for the ' +
+        'current month). With --flat, list the categories themselves'
     );
   addOptions(list, budgetOption(), activeOption(), new Option('--flat', CATEGORY_HELP.flat));
   addListOutputOptions(list);
@@ -66,7 +67,9 @@ export function createCategoriesCommand(): Command {
 
   const view = cmd
     .command('view')
-    .description('Show one category. Its amounts (budgeted, activity, balance) are for the current month unless --month is given')
+    .description(
+      'Show one category. Its amounts (budgeted, activity, balance) are for the current month unless --month is given'
+    )
     .argument('<category>', HELP.category)
     .option('--month <month>', CATEGORY_HELP.viewMonth);
   addOptions(view, budgetOption(), fieldsOption());
@@ -83,7 +86,9 @@ export function createCategoriesCommand(): Command {
 
   const create = cmd
     .command('create')
-    .description('Create a category in an existing category group. Fails if the group already has a category with that name')
+    .description(
+      'Create a category in an existing category group. Fails if the group already has a category with that name'
+    )
     .requiredOption('--name <name>', CATEGORY_HELP.createName)
     .requiredOption('--group <id-or-name>', CATEGORY_HELP.createGroup)
     .option('--note <note>', CATEGORY_HELP.createNote);
@@ -133,7 +138,9 @@ export function createCategoriesCommand(): Command {
 
   const update = cmd
     .command('update')
-    .description('Rename a category, change its note, move it to another group, or set, reshape or remove its goal (target)')
+    .description(
+      'Rename a category, change its note, move it to another group, or set, reshape or remove its goal (target)'
+    )
     .argument('<category>', HELP.category)
     .option('--name <name>', CATEGORY_HELP.name)
     .option('--note <note>', CATEGORY_HELP.note)
@@ -184,7 +191,8 @@ export function createCategoriesCommand(): Command {
     addExamples(
       unsupported,
       [`ynab categories ${verb} "Old Subscription"`, `ynab categories ${verb} <category-id>`],
-      'Always exits 1 with statusCode 501 and writes nothing. "ynab categories list --active" leaves hidden categories out.'
+      'Always exits 1 with statusCode 501 and writes nothing. ' +
+        '"ynab categories list --active" leaves hidden categories out.'
     );
     unsupported.action(
       withErrorHandling(async () => {
@@ -196,7 +204,8 @@ export function createCategoriesCommand(): Command {
   const budget = cmd
     .command('budget')
     .description(
-      'Set the amount assigned to a category in one month. The amount is the new total for that month in currency units, not a change to it'
+      'Set the amount assigned to a category in one month. ' +
+        'The amount is the new total for that month in currency units, not a change to it'
     )
     .argument('<category>', HELP.category);
   addOptions(

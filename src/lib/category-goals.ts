@@ -226,12 +226,12 @@ export function buildGoalPatch(current: CurrentCategory, o: GoalOptions): Catego
         { hint: `Set a goal frequency (with a goal target) to make it a NEED goal. Example: ${EXAMPLE}` }
       );
     }
-    patch.goal_needs_whole_amount = o.goalMode === 'set-aside';
   }
 
   if (target !== undefined) patch.goal_target = target;
-  if (frequency) patch.goal_frequency = frequency;
   if (date !== undefined) patch.goal_target_date = date;
+  if (o.goalMode !== undefined) patch.goal_needs_whole_amount = o.goalMode === 'set-aside';
+  if (frequency) patch.goal_frequency = frequency;
   return patch;
 }
 

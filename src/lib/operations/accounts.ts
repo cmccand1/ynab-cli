@@ -92,8 +92,8 @@ export async function createAccount(o: AccountCreateOptions) {
   }
   const balance = toMilliunits(o.balance, 'Opening balance');
 
-  // Accounts are referred to by name, and YNAB itself accepts duplicates: a second open
-  // account with this name would make every later reference to either one ambiguous
+  // Accounts are referred to by name: a second open account with this name would make every
+  // later reference by name ambiguous
   const { accounts } = await client.getAccounts(o.budget);
   const existing = accounts.find(
     (account) => !account.deleted && !account.closed && account.name.trim().toLowerCase() === name.toLowerCase()
@@ -172,12 +172,10 @@ function stoppedPartWay(
 ): YnabCliError {
   const cause = describeError(error);
   const done: string[] = [];
-  if (applied.adjustmentId) done.push(`the adjustment transaction ${applied.adjustmentId} was created`);
-  if (applied.reconciled > 0) {
-    done.push(`${applied.reconciled} of ${applied.total} cleared transactions were marked reconciled`);
-  }
+  if (applied.adjustmentId) done.push(`adjustment transaction ${applied.adjustmentId} created`);
+  done.push(`${applied.reconciled} of ${applied.total} cleared transactions marked reconciled`);
   return new YnabCliError(
-    `Reconciling stopped part-way. Already applied: ${done.join(', and ')}. The request that failed: ${cause.detail}`,
+    `Reconciling stopped part-way. Already applied: ${done.join('; ')}. The request that failed: ${cause.detail}`,
     cause.statusCode,
     {
       hint:
@@ -192,7 +190,8 @@ function stoppedPartWay(
 /**
  * Reconcile an account against its real cleared balance: when YNAB's cleared balance equals
  * it (or the difference is recorded as an adjustment), mark every cleared transaction
- * reconciled. All amounts in the result are milliunits (difference = statement - cleared).
+ * reconciled. Amounts in the result are milliunits, converted on output like any other
+ * (statement_balance is the exception, see statementBalance); difference = statement - cleared.
  */
 export async function reconcileAccount(o: AccountReconcileOptions) {
   const statement = toMilliunits(o.balance, 'Balance');
@@ -222,7 +221,8 @@ export async function reconcileAccount(o: AccountReconcileOptions) {
       {
         hint:
           `Compare the statement with "ynab accounts transactions ${accountId} --cleared cleared,uncleared" to find ` +
-          'what differs, or rerun with --adjust to record the difference as a balance adjustment transaction.',
+          'what differs, or reconcile again with adjust set (--adjust) to record the difference as a balance ' +
+          'adjustment transaction.',
       }
     );
   }
@@ -277,13 +277,15 @@ export async function reconcileAccount(o: AccountReconcileOptions) {
     adjustmentId = created.id;
   }
 
+  // What YNAB says it saved, which is what the result reports
   const reconciledIds: string[] = [];
-  for (const chunk of chunks) {
+  for (const [index, chunk] of chunks.entries()) {
     try {
       const result = await client.updateTransactions(chunk, o.budget);
       reconciledIds.push(...(result.transaction_ids ?? []));
     } catch (error) {
-      if (adjustmentId === null && reconciledIds.length === 0) throw error;
+      const nothingWritten = adjustmentId === null && index === 0;
+      if (nothingWritten) throw error;
       throw stoppedPartWay(error, {
         adjustmentId,
         reconciled: reconciledIds.length,

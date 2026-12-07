@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ExistingCategoryToJSON } from 'ynab';
-import { buildGoalPatch, verifyGoalApplied } from './category-goals.js';
+import { buildGoalPatch, checkGoalInput, describeGoal, hasGoalOptions, verifyGoalApplied } from './category-goals.js';
 
 const none = { goal_type: null, internal: false };
 const monthly = {
@@ -19,6 +19,67 @@ const code = (fn: () => unknown) => {
   }
   return 'no error';
 };
+
+const failure = (fn: () => unknown) => {
+  try {
+    fn();
+  } catch (e) {
+    return e as { message: string; statusCode: number; hint?: string };
+  }
+  throw new Error('expected an error');
+};
+
+describe('checkGoalInput', () => {
+  it('accepts every valid combination without knowing the category', () => {
+    expect(() => checkGoalInput({})).not.toThrow();
+    expect(() => checkGoalInput({ clearGoal: true })).not.toThrow();
+    expect(() => checkGoalInput({ goalTarget: 15.99, goalFrequency: 'monthly', goalTargetDate: '2026-12-13' })).not.toThrow();
+    expect(() => checkGoalInput({ goalFrequency: 'weekly', goalMode: 'refill', replaceGoal: true })).not.toThrow();
+    expect(() => checkGoalInput({ goalTargetDate: '' })).not.toThrow();
+  });
+
+  it('refuses clearing together with any other goal input', () => {
+    expect(code(() => checkGoalInput({ clearGoal: true, goalTarget: 5 }))).toBe(400);
+    expect(code(() => checkGoalInput({ clearGoal: true, goalFrequency: 'monthly' }))).toBe(400);
+    expect(code(() => checkGoalInput({ clearGoal: true, goalTargetDate: '' }))).toBe(400);
+    expect(code(() => checkGoalInput({ clearGoal: true, goalMode: 'refill' }))).toBe(400);
+    expect(code(() => checkGoalInput({ clearGoal: true, replaceGoal: true }))).toBe(400);
+    expect(code(() => checkGoalInput({ clearGoal: true, replaceGoal: false }))).toBe('no error');
+  });
+
+  it('refuses values that are wrong on their own', () => {
+    expect(code(() => checkGoalInput({ goalTarget: 0 }))).toBe(400);
+    expect(code(() => checkGoalInput({ goalTarget: Number.NaN }))).toBe(400);
+    expect(code(() => checkGoalInput({ goalTarget: 1.23456 }))).toBe(400);
+    expect(code(() => checkGoalInput({ goalTarget: '5' as unknown as number }))).toBe(400);
+    expect(code(() => checkGoalInput({ goalTargetDate: '2026-02-30' }))).toBe(400);
+    expect(code(() => checkGoalInput({ goalFrequency: 'daily' as 'monthly' }))).toBe(400);
+    expect(code(() => checkGoalInput({ goalMode: 'both' as 'refill' }))).toBe(400);
+  });
+
+  it('refuses yearly without a date and weekly with one', () => {
+    expect(code(() => checkGoalInput({ goalFrequency: 'yearly' }))).toBe(400);
+    expect(code(() => checkGoalInput({ goalFrequency: 'yearly', goalTargetDate: '' }))).toBe(400);
+    expect(code(() => checkGoalInput({ goalFrequency: 'weekly', goalTargetDate: '2026-12-20' }))).toBe(400);
+  });
+
+  it('words its errors for the CLI and MCP alike, with the command to run as the hint', () => {
+    const error = failure(() => checkGoalInput({ goalTarget: -5 }));
+    expect(error.message).toBe('Goal target must be a number greater than 0 (got -5).');
+    expect(error.hint).toContain('ynab categories update <category> --clear-goal');
+  });
+});
+
+describe('hasGoalOptions', () => {
+  it('is true for any goal change, and false for --replace-goal alone', () => {
+    expect(hasGoalOptions({})).toBe(false);
+    expect(hasGoalOptions({ replaceGoal: true })).toBe(false);
+    expect(hasGoalOptions({ clearGoal: false })).toBe(false);
+    expect(hasGoalOptions({ clearGoal: true })).toBe(true);
+    expect(hasGoalOptions({ goalTargetDate: '' })).toBe(true);
+    expect(hasGoalOptions({ goalMode: 'refill' })).toBe(true);
+  });
+});
 
 describe('buildGoalPatch', () => {
   it('creates a goal on a category that has none', () => {
@@ -73,7 +134,45 @@ describe('buildGoalPatch', () => {
 
   it('maps --goal-mode to goal_needs_whole_amount, NEED goals only', () => {
     expect(buildGoalPatch(monthly, { goalMode: 'refill' })).toEqual({ goal_needs_whole_amount: false });
+    expect(buildGoalPatch(monthly, { goalMode: 'set-aside' })).toEqual({ goal_needs_whole_amount: true });
+    expect(buildGoalPatch(none, { goalTarget: 10, goalMode: 'refill' })).toEqual({
+      goal_target: 10000, goal_needs_whole_amount: false,
+    });
     expect(code(() => buildGoalPatch({ ...monthly, goal_type: 'TB' }, { goalMode: 'set-aside' }))).toBe(400);
+    expect(code(() => buildGoalPatch(none, { goalMode: 'set-aside' }))).toBe(400);
+  });
+
+  it('refuses a date on a category with no goal unless a target comes with it', () => {
+    expect(code(() => buildGoalPatch(none, { goalTargetDate: '2026-12-13' }))).toBe(400);
+    expect(buildGoalPatch(none, { goalTarget: 20, goalTargetDate: '2026-12-13' })).toEqual({
+      goal_target: 20000, goal_target_date: '2026-12-13',
+    });
+  });
+
+  it('names the cadence it will not flatten', () => {
+    const everyOtherYear = { ...monthly, goal_cadence: 14 };
+    const everyThreeMonths = { ...monthly, goal_cadence: 4 };
+    expect(failure(() => buildGoalPatch(everySixMonths, { goalFrequency: 'monthly' })).message).toContain('every 6 months');
+    expect(failure(() => buildGoalPatch(everyOtherYear, { goalFrequency: 'yearly', goalTargetDate: '2027-01-01' })).message).toContain('every 2 years');
+    expect(failure(() => buildGoalPatch(everyThreeMonths, { goalFrequency: 'monthly' })).message).toContain('every 3 months');
+  });
+
+  it('repeats the input checks, so it is safe to call on its own', () => {
+    expect(code(() => buildGoalPatch(monthly, { goalTarget: 1.23456 }))).toBe(400);
+    expect(code(() => buildGoalPatch(monthly, { clearGoal: true, replaceGoal: true }))).toBe(400);
+  });
+});
+
+describe('describeGoal', () => {
+  it('keeps the target in milliunits under goal_target, so output converts it', () => {
+    expect(describeGoal(monthly)).toEqual({
+      goal_type: 'NEED', goal_target: 21480, goal_target_date: '2026-12-04', goal_cadence: 1,
+      goal_cadence_frequency: 1, goal_needs_whole_amount: true,
+    });
+    expect(describeGoal(none)).toEqual({
+      goal_type: null, goal_target: null, goal_target_date: null, goal_cadence: null,
+      goal_cadence_frequency: null, goal_needs_whole_amount: null,
+    });
   });
 });
 
@@ -84,6 +183,14 @@ describe('verifyGoalApplied', () => {
 
   it('reports a target YNAB ignored on a category without a goal', () => {
     expect(verifyGoalApplied({ goal_target: 10000 }, none)).not.toEqual([]);
+  });
+
+  it('reports amounts in currency units, not milliunits', () => {
+    expect(verifyGoalApplied({ goal_target: 25000 }, monthly)).toEqual(['goal_target: sent 25, got 21.48']);
+    expect(verifyGoalApplied({ goal_target: 10000 }, none)).toEqual([
+      'goal_target: sent 10, got null',
+      'goal_type: expected a goal, got none',
+    ]);
   });
 
   it('reports a cadence that did not change', () => {

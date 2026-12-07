@@ -1,704 +1,388 @@
-import { Command } from 'commander';
-import { client } from '../lib/api-client.js';
-import { outputJson } from '../lib/output.js';
-import { YnabCliError } from '../lib/errors.js';
-import dayjs from 'dayjs';
+import { Command, InvalidArgumentError, Option } from 'commander';
+import { parseIntegerOption, parsePositiveIntegerOption, withErrorHandling } from '../lib/command-utils.js';
+import { JSON_INPUT_HELP, readJsonInput } from '../lib/input.js';
+import { TX_HELP } from '../lib/operations/transaction-help.js';
+import type { TransactionListOptions } from '../lib/operations/transaction-list.js';
 import {
-  amountToMilliunits,
-  applyTransactionFilters,
-  applyFieldSelection,
+  DEFAULT_TRANSFER_DAYS,
+  approveTransactions,
+  batchCreateTransactions,
+  batchUpdateTransactions,
+  createTransaction,
+  deleteTransaction,
+  findTransfers,
+  importTransactions,
+  listTransactions,
+  searchTransactions,
+  splitTransaction,
   summarizeTransactions,
-  findTransferCandidates,
-  type TransactionLike,
-  type SummaryTransaction,
-} from '../lib/utils.js';
-import { withErrorHandling, requireConfirmation, buildUpdateObject, parseNumberOption, parseIntegerOption } from '../lib/command-utils.js';
-import { validateTransactionSplits, validateBatchUpdates, validateBatchCreates } from '../lib/schemas.js';
-import { assertNoImportIdsOnLinkedAccounts } from '../lib/import-guard.js';
-import { parseDate, todayDate } from '../lib/dates.js';
-import type { CommandOptions } from '../types/index.js';
+  updateTransaction,
+  viewTransaction,
+  type FindTransfersOptions,
+  type TransactionApproveOptions,
+  type TransactionCreateOptions,
+  type TransactionDeleteOptions,
+  type TransactionSummaryOptions,
+  type TransactionUpdateOptions,
+} from '../lib/operations/transactions.js';
+import { HELP } from '../lib/option-help.js';
+import {
+  addExamples,
+  addListOutputOptions,
+  addOptions,
+  addTransactionFilterOptions,
+  amountOption,
+  approvedOption,
+  budgetOption,
+  clearedOption,
+  dateOption,
+  deprecatedOption,
+  dryRunOption,
+  fieldsOption,
+  flagColorOption,
+  pick,
+  yesOption,
+} from '../lib/options.js';
+import { outputJson } from '../lib/output.js';
 
-async function fetchTransactions(options: {
-  budget?: string;
-  account?: string;
-  category?: string;
-  payee?: string;
-  since?: string;
-  type?: string;
-  lastKnowledge?: number;
-}) {
-  const params = {
-    budgetId: options.budget,
-    sinceDate: options.since ? parseDate(options.since) : undefined,
-    type: options.type,
-    lastKnowledgeOfServer: options.lastKnowledge,
-  };
-
-  if (options.account) return client.getTransactionsByAccount(options.account, params);
-  if (options.category) return client.getTransactionsByCategory(options.category, params);
-  if (options.payee) return client.getTransactionsByPayee(options.payee, params);
-  return client.getTransactions(params);
-}
-
-interface TransactionOptions {
-  account?: string;
-  date?: string;
-  amount?: number;
-  payeeName?: string;
+/** The old spellings of --payee and --category, still accepted on create and update. */
+interface DeprecatedIdFlags {
   payeeId?: string;
   categoryId?: string;
-  memo?: string;
-  cleared?: string;
-  approved?: boolean;
-  importId?: string;
 }
 
-function buildTransactionData(options: TransactionOptions): Record<string, unknown> {
-  if (!options.account) {
-    throw new YnabCliError('--account is required in non-interactive mode', 400);
-  }
-  if (options.amount === undefined) {
-    throw new YnabCliError('--amount is required in non-interactive mode', 400);
-  }
-  if (options.importId !== undefined && (options.importId === '' || options.importId.length > 36)) {
-    throw new YnabCliError('--import-id must be between 1 and 36 characters', 400);
-  }
+const deprecatedIdOptions = (): Option[] => [
+  deprecatedOption('--payee-id <id>', '--payee'),
+  deprecatedOption('--category-id <id>', '--category'),
+];
 
-  return {
-    account_id: options.account,
-    date: options.date ? parseDate(options.date) : todayDate(),
-    amount: amountToMilliunits(options.amount),
-    payee_name: options.payeeName,
-    payee_id: options.payeeId,
-    category_id: options.categoryId,
-    memo: options.memo,
-    cleared: options.cleared,
-    approved: options.approved,
-    import_id: options.importId,
-  };
+function parseDaysOption(value: string): number {
+  const days = parseIntegerOption(value);
+  if (days < 0) throw new InvalidArgumentError('Must be 0 or more.');
+  return days;
+}
+
+interface JsonBatchFlags {
+  transactions: string;
+  allowLinkedImportId?: boolean;
+  budget?: string;
+  dryRun?: boolean;
 }
 
 export function createTransactionsCommand(): Command {
-  const cmd = new Command('transactions').description('Transaction operations');
+  const cmd = new Command('transactions').description(TX_HELP.group);
 
-  cmd
-    .command('list')
-    .description('List transactions')
-    .option('-b, --budget <id>', 'Budget ID')
-    .option('--account <id>', 'Filter by account ID')
-    .option('--category <id>', 'Filter by category ID')
-    .option('--payee <id>', 'Filter by payee ID')
-    .option('--since <date>', 'Filter transactions since date')
-    .option('--until <date>', 'Filter transactions until date')
-    .option('--type <type>', 'Filter by transaction type: uncategorized or unapproved')
-    .option('--approved <value>', 'Filter by approval status: true or false')
-    .option(
-      '--status <statuses>',
-      'Filter by cleared status: cleared, uncleared, reconciled (comma-separated for multiple)'
-    )
-    .option('--min-amount <amount>', 'Minimum amount in currency units (e.g., 10.50)', parseNumberOption)
-    .option('--max-amount <amount>', 'Maximum amount in currency units (e.g., 100.00)', parseNumberOption)
-    .option(
-      '--fields <fields>',
-      'Comma-separated list of fields to include (e.g., id,date,amount,memo)'
-    )
-    .option('--last-knowledge <number>', 'Last server knowledge for delta requests. When used, output includes server_knowledge.', parseIntegerOption)
-    .option('--limit <number>', 'Maximum number of transactions to return', parseIntegerOption)
-    .action(
-      withErrorHandling(
-        async (
-          options: {
-            budget?: string;
-            account?: string;
-            category?: string;
-            payee?: string;
-            since?: string;
-            until?: string;
-            type?: string;
-            approved?: string;
-            status?: string;
-            minAmount?: number;
-            maxAmount?: number;
-            fields?: string;
-            lastKnowledge?: number;
-            limit?: number;
-          } & CommandOptions
-        ) => {
-          const result = await fetchTransactions(options);
-          const transactions = result?.transactions || [];
+  const list = cmd.command('list').description(TX_HELP.list);
+  addOptions(list, budgetOption());
+  addTransactionFilterOptions(list);
+  addListOutputOptions(list);
+  addExamples(list, [
+    'ynab transactions list --since 2026-01-01 --fields id,date,amount,payee_name,category_name',
+    'ynab transactions list --account Checking --approved false',
+    'ynab transactions list --month 2026-03 --category Groceries --max-amount -50',
+    'ynab transactions list --type uncategorized --limit 20',
+    'ynab transactions list --last-knowledge 12345',
+  ]);
+  list.action(
+    withErrorHandling(async (options: TransactionListOptions) => {
+      outputJson(await listTransactions(options));
+    })
+  );
 
-          let filtered = applyTransactionFilters(transactions as TransactionLike[], {
-            until: options.until ? parseDate(options.until) : undefined,
-            approved: options.approved,
-            status: options.status,
-            minAmount: options.minAmount,
-            maxAmount: options.maxAmount,
-          });
+  const view = cmd.command('view').description(TX_HELP.view).argument('<id>', TX_HELP.id);
+  addOptions(view, budgetOption(), fieldsOption());
+  addExamples(view, [
+    'ynab transactions view <id>',
+    'ynab transactions view <id> --fields id,date,amount,subtransactions',
+  ]);
+  view.action(
+    withErrorHandling(async (id: string, options: { budget?: string; fields?: string }) => {
+      outputJson(await viewTransaction({ ...options, id }));
+    })
+  );
 
-          if (options.limit && options.limit > 0) {
-            filtered = filtered.slice(0, options.limit);
-          }
-
-          const selected = applyFieldSelection(filtered, options.fields);
-
-          if (options.lastKnowledge !== undefined) {
-            outputJson({ transactions: selected, server_knowledge: result?.server_knowledge });
-          } else {
-            outputJson(selected);
-          }
-        }
-      )
-    );
-
-  cmd
-    .command('view')
-    .description('View single transaction')
-    .argument('<id>', 'Transaction ID')
-    .option('-b, --budget <id>', 'Budget ID')
-    .action(
-      withErrorHandling(async (id: string, options: CommandOptions) => {
-        const transaction = await client.getTransaction(id, options.budget);
-        outputJson(transaction);
-      })
-    );
-
-  cmd
+  const create = cmd
     .command('create')
-    .description('Create transaction')
-    .option('-b, --budget <id>', 'Budget ID')
-    .option('--account <id>', 'Account ID')
-    .option('--date <date>', 'Transaction date')
-    .option('--amount <amount>', 'Amount in currency units (e.g., 10.50)', parseNumberOption)
-    .option('--payee-name <name>', 'Payee name')
-    .option('--payee-id <id>', 'Payee ID')
-    .option('--category-id <id>', 'Category ID')
-    .option('--memo <memo>', 'Memo')
-    .option('--cleared <status>', 'Cleared status (cleared, uncleared, reconciled)')
-    .option('--approved', 'Mark as approved')
-    .option(
-      '--import-id <id>',
-      'Unique ID for this transaction (max 36 chars). Creating again with the same ID on the same account is rejected, so retries are safe. Refused on bank-linked accounts (see --allow-linked-import-id)'
-    )
-    .option(
-      '--allow-linked-import-id',
-      "Allow --import-id on a bank-linked account. The feed's copy of this transaction will then be added as a duplicate instead of merging"
-    )
-    .action(
-      withErrorHandling(
-        async (
-          options: {
-            budget?: string;
-            account?: string;
-            date?: string;
-            amount?: number;
-            payeeName?: string;
-            payeeId?: string;
-            categoryId?: string;
-            memo?: string;
-            cleared?: string;
-            approved?: boolean;
-            importId?: string;
-            allowLinkedImportId?: boolean;
-          } & CommandOptions
-        ) => {
-          const transactionData = buildTransactionData(options);
-          if (!options.allowLinkedImportId) {
-            await assertNoImportIdsOnLinkedAccounts([transactionData], options.budget);
-          }
-          const transaction = await client.createTransaction(
-            { transaction: transactionData },
-            options.budget
-          );
-          outputJson(transaction);
-        }
-      )
-    );
+    .description(TX_HELP.create)
+    .requiredOption('--account <id-or-name>', HELP.account);
+  addOptions(
+    create,
+    amountOption().makeOptionMandatory(),
+    dateOption(TX_HELP.createDate),
+    new Option('--payee <id-or-name>', TX_HELP.createPayee),
+    new Option('--payee-name <name>', HELP.payeeName),
+    new Option('--category <id-or-name>', HELP.category),
+    new Option('--memo <memo>', HELP.memo),
+    clearedOption(),
+    approvedOption(TX_HELP.createApproved),
+    flagColorOption(),
+    new Option('--import-id <id>', `${TX_HELP.importId} (--allow-linked-import-id)`),
+    new Option('--allow-linked-import-id', TX_HELP.allowLinkedImportId),
+    budgetOption(),
+    dryRunOption(),
+    ...deprecatedIdOptions()
+  );
+  addExamples(
+    create,
+    [
+      'ynab transactions create --account Checking --amount -12.50 --payee-name "Corner Cafe" --category "Dining Out"',
+      'ynab transactions create --account Checking --amount 1500 --payee Employer --date 2026-03-01 --cleared cleared --approved',
+      'ynab transactions create --account Cash --amount -40 --memo "Farmers market" --flag-color green --import-id cash:2026-03-01:1',
+      'ynab transactions create --account Checking --amount -12.50 --payee-name "Corner Cafe" --dry-run',
+    ],
+    '--account and --amount are required. Returns the created transaction.\n' +
+      'To move money between two accounts, pass the other account\'s transfer payee as --payee\n' +
+      '(transfer_payee_id in "ynab accounts list").'
+  );
+  create.action(
+    withErrorHandling(async (options: TransactionCreateOptions & DeprecatedIdFlags) => {
+      const { payeeId, categoryId, ...flags } = options;
+      outputJson(
+        await createTransaction({
+          ...flags,
+          payee: pick(flags.payee, payeeId),
+          category: pick(flags.category, categoryId),
+        })
+      );
+    })
+  );
 
-  cmd
-    .command('update')
-    .description('Update transaction')
-    .argument('<id>', 'Transaction ID')
-    .option('-b, --budget <id>', 'Budget ID')
-    .option('--account <id>', 'Account ID')
-    .option('--date <date>', 'Transaction date')
-    .option('--amount <amount>', 'Amount in currency units', parseNumberOption)
-    .option('--payee-name <name>', 'Payee name')
-    .option('--payee-id <id>', 'Payee ID')
-    .option('--category-id <id>', 'Category ID')
-    .option('--memo <memo>', 'Memo')
-    .option('--cleared <status>', 'Cleared status')
-    .option('--approved', 'Mark as approved')
-    .action(
-      withErrorHandling(
-        async (id: string, options: TransactionOptions & { budget?: string } & CommandOptions) => {
-          const transactionData = buildUpdateObject(options, {
-            account: 'account_id',
-            date: 'date',
-            payeeName: 'payee_name',
-            payeeId: 'payee_id',
-            categoryId: 'category_id',
-            memo: 'memo',
-            cleared: 'cleared',
-            approved: 'approved',
-          });
+  const update = cmd.command('update').description(TX_HELP.update).argument('<id>', TX_HELP.id);
+  addOptions(
+    update,
+    new Option('--account <id-or-name>', TX_HELP.updateAccount),
+    amountOption(),
+    dateOption(),
+    new Option('--payee <id-or-name>', TX_HELP.updatePayee),
+    new Option('--payee-name <name>', HELP.payeeName),
+    new Option('--category <id-or-name>', TX_HELP.updateCategory),
+    new Option('--memo <memo>', TX_HELP.updateMemo),
+    clearedOption(),
+    approvedOption(),
+    flagColorOption(true),
+    budgetOption(),
+    dryRunOption(),
+    ...deprecatedIdOptions()
+  );
+  addExamples(
+    update,
+    [
+      'ynab transactions update <id> --category Groceries --approved',
+      'ynab transactions update <id> --amount -21.40 --memo "Lunch with Sam"',
+      'ynab transactions update <id> --memo "" --flag-color ""',
+      'ynab transactions update <id> --approved false',
+      'ynab transactions update <id> --category Groceries --dry-run',
+    ],
+    'Returns the updated transaction. YNAB does not change the date, amount or category of a\n' +
+      'split transaction; change its lines with "ynab transactions split <id> --force".'
+  );
+  update.action(
+    withErrorHandling(async (id: string, options: Omit<TransactionUpdateOptions, 'id'> & DeprecatedIdFlags) => {
+      const { payeeId, categoryId, ...flags } = options;
+      outputJson(
+        await updateTransaction({
+          ...flags,
+          id,
+          payee: pick(flags.payee, payeeId),
+          category: pick(flags.category, categoryId),
+        })
+      );
+    })
+  );
 
-          if (options.amount !== undefined) {
-            transactionData.amount = amountToMilliunits(options.amount);
-          }
+  const del = cmd.command('delete').description(TX_HELP.delete).argument('<id>', TX_HELP.id);
+  addOptions(del, budgetOption(), yesOption(), dryRunOption());
+  addExamples(
+    del,
+    ['ynab transactions delete <id> --dry-run', 'ynab transactions delete <id> --yes'],
+    'Returns the deleted transaction.'
+  );
+  del.action(
+    withErrorHandling(async (id: string, options: Omit<TransactionDeleteOptions, 'id'>) => {
+      outputJson(await deleteTransaction({ ...options, id }));
+    })
+  );
 
-          const transaction = await client.updateTransaction(
-            id,
-            { transaction: transactionData },
-            options.budget
-          );
-          outputJson(transaction);
-        }
-      )
-    );
+  const importCmd = cmd.command('import').description(TX_HELP.import);
+  addOptions(importCmd, budgetOption(), dryRunOption());
+  addExamples(
+    importCmd,
+    ['ynab transactions import', 'ynab transactions import --dry-run'],
+    'Returns { imported, transaction_ids }.'
+  );
+  importCmd.action(
+    withErrorHandling(async (options: { budget?: string; dryRun?: boolean }) => {
+      outputJson(await importTransactions(options));
+    })
+  );
 
-  cmd
-    .command('delete')
-    .description('Delete transaction')
-    .argument('<id>', 'Transaction ID')
-    .option('-b, --budget <id>', 'Budget ID')
-    .option('-y, --yes', 'Skip confirmation')
-    .action(
-      withErrorHandling(
-        async (id: string, options: { budget?: string; yes?: boolean } & CommandOptions) => {
-          requireConfirmation('transaction', options.yes);
-          const transaction = await client.deleteTransaction(id, options.budget);
-          outputJson({ message: 'Transaction deleted', transaction });
-        }
-      )
-    );
-
-  cmd
-    .command('import')
-    .description('Import transactions')
-    .option('-b, --budget <id>', 'Budget ID')
-    .action(
-      withErrorHandling(async (options: CommandOptions) => {
-        const transactionIds = await client.importTransactions(options.budget);
-        outputJson({ transaction_ids: transactionIds });
-      })
-    );
-
-  cmd
+  const split = cmd
     .command('split')
-    .description(
-      'Split transaction into multiple categories. Amounts should be in dollars (e.g., 10.50).'
+    .description(TX_HELP.split)
+    .argument('<id>', TX_HELP.id)
+    .requiredOption('--splits <json>', `JSON array of ${TX_HELP.splits}. ${JSON_INPUT_HELP}`);
+  addOptions(split, new Option('-f, --force', TX_HELP.force), budgetOption(), dryRunOption());
+  addExamples(
+    split,
+    [
+      'ynab transactions split <id> --splits \'[{"amount": -30, "category_id": "<category-id>"}, {"amount": -12.50, "category_id": "<category-id>", "memo": "Snacks"}]\'',
+      'ynab transactions split <id> --splits @splits.json --dry-run',
+      'ynab transactions split <id> --splits @splits.json --force',
+      'cat splits.json | ynab transactions split <id> --splits -',
+    ],
+    'Returns the transaction with its subtransactions. With --force the result is the new\n' +
+      'transaction plus replaced_transaction_id, the ID that no longer exists.'
+  );
+  split.action(
+    withErrorHandling(
+      async (id: string, options: { splits: string; force?: boolean; budget?: string; dryRun?: boolean }) => {
+        const splits = await readJsonInput(options.splits, '--splits');
+        outputJson(await splitTransaction({ ...options, id, splits }));
+      }
     )
-    .argument('<id>', 'Transaction ID')
-    .requiredOption(
-      '--splits <json>',
-      'JSON array of splits with dollar amounts: [{"amount": -21.40, "category_id": "xxx", "memo": "..."}]'
-    )
-    .option('-b, --budget <id>', 'Budget ID')
-    .option('-f, --force', 'Force update of already-split transactions by deleting and recreating')
-    .action(
-      withErrorHandling(
-        async (
-          id: string,
-          options: { splits: string; budget?: string; force?: boolean } & CommandOptions
-        ) => {
-          let parsedSplits;
-          try {
-            parsedSplits = JSON.parse(options.splits);
-          } catch {
-            throw new YnabCliError('Invalid JSON in --splits parameter', 400);
-          }
+  );
 
-          const splits = validateTransactionSplits(parsedSplits);
-
-          const splitsInMilliunits = splits.map((split) => ({
-            ...split,
-            amount: amountToMilliunits(split.amount),
-          }));
-
-          const existingTransaction = await client.getTransaction(id, options.budget);
-          const isAlreadySplit =
-            existingTransaction.subtransactions && existingTransaction.subtransactions.length > 0;
-
-          if (isAlreadySplit && !options.force) {
-            throw new YnabCliError(
-              'Transaction is already split. YNAB API does not support updating split transactions. ' +
-                'Use --force to delete and recreate the transaction with new splits.',
-              400
-            );
-          }
-
-          if (isAlreadySplit) {
-            await client.deleteTransaction(id, options.budget);
-
-            const transaction = {
-              account_id: existingTransaction.account_id,
-              date: existingTransaction.date,
-              amount: existingTransaction.amount,
-              payee_id: existingTransaction.payee_id,
-              payee_name: existingTransaction.payee_name,
-              category_id: null,
-              memo: existingTransaction.memo,
-              cleared: existingTransaction.cleared,
-              approved: existingTransaction.approved,
-              flag_color: existingTransaction.flag_color,
-              subtransactions: splitsInMilliunits,
-            } as unknown as NonNullable<
-              Parameters<typeof client.createTransaction>[0]['transaction']
-            >;
-
-            const recreatedTransaction = await client.createTransaction(
-              { transaction },
-              options.budget
-            );
-            outputJson(recreatedTransaction);
-          } else {
-            const transactionData = {
-              category_id: null,
-              subtransactions: splitsInMilliunits,
-            } as unknown as NonNullable<
-              Parameters<typeof client.updateTransaction>[1]['transaction']
-            >;
-
-            const transaction = await client.updateTransaction(
-              id,
-              { transaction: transactionData },
-              options.budget
-            );
-            outputJson(transaction);
-          }
-        }
-      )
-    );
-
-  cmd
+  const batchUpdate = cmd
     .command('batch-update')
-    .description(
-      'Update multiple transactions in a single API call. Amounts should be in dollars (e.g., -21.40).'
-    )
-    .requiredOption(
-      '--transactions <json>',
-      'JSON array of transaction updates. Each must have "id" or "import_id". Example: [{"id": "tx1", "approved": true, "category_id": "cat1"}]'
-    )
-    .option('-b, --budget <id>', 'Budget ID')
-    .action(
-      withErrorHandling(
-        async (options: { transactions: string; budget?: string } & CommandOptions) => {
-          let parsed;
-          try {
-            parsed = JSON.parse(options.transactions);
-          } catch {
-            throw new YnabCliError('Invalid JSON in --transactions parameter', 400);
-          }
+    .description(TX_HELP.batchUpdate)
+    .requiredOption('--transactions <json>', `JSON array of ${TX_HELP.batchUpdateTransactions}. ${JSON_INPUT_HELP}`);
+  addOptions(batchUpdate, budgetOption(), dryRunOption());
+  addExamples(
+    batchUpdate,
+    [
+      'ynab transactions batch-update --transactions \'[{"id": "<id>", "category_id": "<category-id>", "approved": true}, {"id": "<id>", "memo": null}]\'',
+      'ynab transactions batch-update --transactions @updates.json --dry-run',
+      'cat updates.json | ynab transactions batch-update --transactions -',
+    ],
+    'Returns { updated, transaction_ids, server_knowledge }: what YNAB saved, not what was sent.\n' +
+      'To set a payee by name, pass "payee_name"; "payee_id": null removes the payee.'
+  );
+  batchUpdate.action(
+    withErrorHandling(async (options: JsonBatchFlags) => {
+      const transactions = await readJsonInput(options.transactions, '--transactions');
+      outputJson(await batchUpdateTransactions({ ...options, transactions }));
+    })
+  );
 
-          const updates = validateBatchUpdates(parsed);
-
-          const transactionsInMilliunits = updates.map((update) => ({
-            ...update,
-            ...(update.amount !== undefined
-              ? { amount: amountToMilliunits(update.amount) }
-              : {}),
-          }));
-
-          const result = await client.updateTransactions(
-            { transactions: transactionsInMilliunits as Parameters<typeof client.updateTransactions>[0]['transactions'] },
-            options.budget
-          );
-          outputJson(result);
-        }
-      )
-    );
-
-  cmd
+  const batchCreate = cmd
     .command('batch-create')
-    .description(
-      'Create multiple transactions in a single API call. Amounts should be in dollars (e.g., -21.40).'
-    )
-    .requiredOption(
-      '--transactions <json>',
-      'JSON array of new transactions. Each needs "account_id", "date" and "amount"; pass "import_id" to make retries safe (refused on bank-linked accounts unless --allow-linked-import-id). Example: [{"account_id": "acc1", "date": "2026-10-01", "amount": -27.00, "payee_name": "Cafe", "import_id": "venmo:123"}]'
-    )
-    .option(
-      '--allow-linked-import-id',
-      "Allow import_id on bank-linked accounts. The feed's copies of those transactions will then be added as duplicates instead of merging"
-    )
-    .option('-b, --budget <id>', 'Budget ID')
-    .action(
-      withErrorHandling(async (options: { transactions: string; allowLinkedImportId?: boolean; budget?: string } & CommandOptions) => {
-        let parsed;
-        try {
-          parsed = JSON.parse(options.transactions);
-        } catch {
-          throw new YnabCliError('Invalid JSON in --transactions parameter', 400);
-        }
+    .description(TX_HELP.batchCreate)
+    .requiredOption('--transactions <json>', `JSON array of ${TX_HELP.batchCreateTransactions}. ${JSON_INPUT_HELP}`);
+  addOptions(
+    batchCreate,
+    new Option('--allow-linked-import-id', TX_HELP.batchAllowLinkedImportId),
+    budgetOption(),
+    dryRunOption()
+  );
+  addExamples(
+    batchCreate,
+    [
+      'ynab transactions batch-create --transactions \'[{"account_id": "<account-id>", "date": "2026-03-01", "amount": -27, "payee_name": "Corner Cafe", "import_id": "cafe:2026-03-01:1"}]\'',
+      'ynab transactions batch-create --transactions @new.json --dry-run',
+      'cat new.json | ynab transactions batch-create --transactions -',
+    ],
+    'Returns { created, transaction_ids, duplicate_import_ids, server_knowledge }. A transaction whose\n' +
+      'import_id already exists on its account is skipped and reported in duplicate_import_ids, so a\n' +
+      'retry cannot create duplicates. import_id is refused on bank-linked accounts unless\n' +
+      '--allow-linked-import-id is passed.'
+  );
+  batchCreate.action(
+    withErrorHandling(async (options: JsonBatchFlags) => {
+      const transactions = await readJsonInput(options.transactions, '--transactions');
+      outputJson(await batchCreateTransactions({ ...options, transactions }));
+    })
+  );
 
-        const creates = validateBatchCreates(parsed);
-        if (!options.allowLinkedImportId) {
-          await assertNoImportIdsOnLinkedAccounts(creates, options.budget);
-        }
-
-        const transactionsInMilliunits = creates.map((transaction) => ({
-          ...transaction,
-          date: parseDate(transaction.date),
-          amount: amountToMilliunits(transaction.amount),
-        }));
-
-        const result = await client.createTransactions(
-          { transactions: transactionsInMilliunits as Parameters<typeof client.createTransactions>[0]['transactions'] },
-          options.budget
-        );
-        outputJson(result);
-      })
-    );
-
-  cmd
+  const approve = cmd
     .command('approve')
-    .description(
-      'Approve unapproved transactions in bulk. Select them by ID, by --account/--since/--until, ' +
-        'or pass --all for every unapproved transaction.\n\n' +
-        'Examples:\n' +
-        '  ynab transactions approve --since 2026-09-01 --dry-run\n' +
-        '  ynab transactions approve --account <id> --until 2026-09-30\n' +
-        '  ynab transactions approve <id1> <id2>'
-    )
-    .argument('[ids...]', 'Transaction IDs to approve (overrides the filters)')
-    .option('-b, --budget <id>', 'Budget ID')
-    .option('--account <id>', 'Only this account')
-    .option('--since <date>', 'Only transactions on or after this date')
-    .option('--until <date>', 'Only transactions on or before this date')
-    .option('--all', 'Approve every unapproved transaction (required when no IDs or filters are given)')
-    .option('--dry-run', 'Report what would be approved without writing anything')
-    .action(
-      withErrorHandling(
-        async (
-          ids: string[],
-          options: {
-            budget?: string;
-            account?: string;
-            since?: string;
-            until?: string;
-            all?: boolean;
-            dryRun?: boolean;
-          } & CommandOptions
-        ) => {
-          let selected: { id: string; date: string; amount: number; payee_name?: string | null; account_name?: string }[];
+    .description(TX_HELP.approve)
+    .argument('[ids...]', TX_HELP.ids);
+  addOptions(approve, budgetOption());
+  addTransactionFilterOptions(approve, { omit: ['type', 'approved'] });
+  addOptions(approve, new Option('--all', TX_HELP.all), dryRunOption());
+  addExamples(
+    approve,
+    [
+      'ynab transactions approve <id> <id>',
+      'ynab transactions approve --account Checking --until 2026-09-30 --dry-run',
+      'ynab transactions approve --payee "Corner Cafe" --since 2026-09-01',
+      'ynab transactions approve --all',
+    ],
+    'Returns { approved, transaction_ids, server_knowledge }: what YNAB saved. A split transaction\n' +
+      'is approved as a whole, also when only one of its lines matches --category or --payee.'
+  );
+  approve.action(
+    withErrorHandling(async (ids: string[], options: Omit<TransactionApproveOptions, 'ids'>) => {
+      outputJson(await approveTransactions({ ...options, ids }));
+    })
+  );
 
-          if (ids.length > 0) {
-            selected = ids.map((id) => ({ id, date: '', amount: 0 }));
-          } else {
-            if (!options.account && !options.since && !options.until && !options.all) {
-              throw new YnabCliError(
-                'Choose what to approve: transaction IDs, --account/--since/--until, or --all',
-                400
-              );
-            }
-            const result = await fetchTransactions({
-              budget: options.budget,
-              account: options.account,
-              since: options.since,
-              type: 'unapproved',
-            });
-            const until = options.until ? parseDate(options.until) : undefined;
-            selected = (result?.transactions || []).filter(
-              (t) => !t.deleted && !t.approved && (!until || t.date <= until)
-            );
-          }
+  const search = cmd.command('search').description(TX_HELP.search);
+  addOptions(
+    search,
+    new Option('--memo <memo>', TX_HELP.searchMemo),
+    new Option('--payee-name <name>', TX_HELP.searchPayeeName),
+    amountOption(TX_HELP.searchAmount),
+    budgetOption()
+  );
+  addTransactionFilterOptions(search);
+  addListOutputOptions(search);
+  addExamples(
+    search,
+    [
+      'ynab transactions search --memo coffee --since 2026-01-01',
+      'ynab transactions search --payee-name amazon --max-amount -100 --fields id,date,amount,payee_name',
+      'ynab transactions search --amount -42.17 --account Checking',
+    ],
+    'At least one of --memo, --payee-name and --amount is needed; given together, all must match.'
+  );
+  search.action(
+    withErrorHandling(async (options: TransactionListOptions) => {
+      outputJson(await searchTransactions(options));
+    })
+  );
 
-          if (options.dryRun) {
-            outputJson({
-              would_approve: selected.length,
-              sample: selected.slice(0, 10),
-              dry_run: true,
-            });
-            return;
-          }
+  const summary = cmd.command('summary').description(TX_HELP.summary);
+  addOptions(summary, budgetOption());
+  addTransactionFilterOptions(summary);
+  addOptions(summary, new Option('--top <n>', TX_HELP.top).argParser(parsePositiveIntegerOption));
+  addExamples(
+    summary,
+    [
+      'ynab transactions summary --month current',
+      'ynab transactions summary --since 2026-01-01 --until 2026-03-31 --top 10',
+      'ynab transactions summary --account Checking --approved false',
+    ],
+    'Returns { total_count, total_amount, date_range, by_payee, by_category, by_cleared_status,\n' +
+      'by_approval_status }; every breakdown entry has a count and a total_amount.'
+  );
+  summary.action(
+    withErrorHandling(async (options: TransactionSummaryOptions) => {
+      outputJson(await summarizeTransactions(options));
+    })
+  );
 
-          for (let i = 0; i < selected.length; i += 500) {
-            await client.updateTransactions(
-              {
-                transactions: selected
-                  .slice(i, i + 500)
-                  .map((t) => ({ id: t.id, approved: true })),
-              },
-              options.budget
-            );
-          }
-
-          outputJson({ approved: selected.length });
-        }
-      )
-    );
-
-  cmd
-    .command('search')
-    .description('Search transactions')
-    .option('-b, --budget <id>', 'Budget ID')
-    .option('--memo <text>', 'Search in memo field')
-    .option('--payee-name <name>', 'Search in payee name')
-    .option('--amount <amount>', 'Search for exact amount in currency units', parseNumberOption)
-    .option('--since <date>', 'Search transactions since date')
-    .option('--until <date>', 'Search transactions until date')
-    .option('--approved <value>', 'Filter by approval status: true or false')
-    .option(
-      '--status <statuses>',
-      'Filter by cleared status: cleared, uncleared, reconciled (comma-separated)'
-    )
-    .option('--fields <fields>', 'Comma-separated list of fields to include')
-    .action(
-      withErrorHandling(
-        async (
-          options: {
-            budget?: string;
-            memo?: string;
-            payeeName?: string;
-            amount?: number;
-            since?: string;
-            until?: string;
-            approved?: string;
-            status?: string;
-            fields?: string;
-          } & CommandOptions
-        ) => {
-          if (!options.memo && !options.payeeName && options.amount === undefined) {
-            throw new YnabCliError(
-              'At least one search criteria required: --memo, --payee-name, or --amount',
-              400
-            );
-          }
-
-          const params = {
-            budgetId: options.budget,
-            sinceDate: options.since ? parseDate(options.since) : undefined,
-          };
-
-          const result = await client.getTransactions(params);
-          let transactions = result?.transactions || [];
-
-          if (options.memo) {
-            const searchTerm = options.memo.toLowerCase();
-            transactions = transactions.filter((t) => t.memo?.toLowerCase().includes(searchTerm));
-          }
-
-          if (options.payeeName) {
-            const searchTerm = options.payeeName.toLowerCase();
-            transactions = transactions.filter((t) =>
-              t.payee_name?.toLowerCase().includes(searchTerm)
-            );
-          }
-
-          if (options.amount !== undefined) {
-            const amountMilliunits = amountToMilliunits(options.amount);
-            transactions = transactions.filter((t) => t.amount === amountMilliunits);
-          }
-
-          transactions = applyTransactionFilters(transactions, {
-            until: options.until ? parseDate(options.until) : undefined,
-            approved: options.approved,
-            status: options.status,
-          });
-
-          const filteredTransactions = applyFieldSelection(transactions, options.fields);
-
-          outputJson(filteredTransactions);
-        }
-      )
-    );
-
-  cmd
-    .command('summary')
-    .description('Summarize transactions with aggregate counts by payee, category, and status')
-    .option('-b, --budget <id>', 'Budget ID')
-    .option('--account <id>', 'Filter by account ID')
-    .option('--category <id>', 'Filter by category ID')
-    .option('--payee <id>', 'Filter by payee ID')
-    .option('--since <date>', 'Filter transactions since date')
-    .option('--until <date>', 'Filter transactions until date')
-    .option('--type <type>', 'Filter by transaction type: uncategorized or unapproved')
-    .option('--approved <value>', 'Filter by approval status: true or false')
-    .option(
-      '--status <statuses>',
-      'Filter by cleared status: cleared, uncleared, reconciled (comma-separated)'
-    )
-    .option('--min-amount <amount>', 'Minimum amount in currency units', parseNumberOption)
-    .option('--max-amount <amount>', 'Maximum amount in currency units', parseNumberOption)
-    .option('--top <number>', 'Limit payee/category breakdowns to top N entries', parseIntegerOption)
-    .action(
-      withErrorHandling(
-        async (
-          options: {
-            budget?: string;
-            account?: string;
-            category?: string;
-            payee?: string;
-            since?: string;
-            until?: string;
-            type?: string;
-            approved?: string;
-            status?: string;
-            minAmount?: number;
-            maxAmount?: number;
-            top?: number;
-          } & CommandOptions
-        ) => {
-          const result = await fetchTransactions(options);
-          const transactions = result?.transactions || [];
-
-          const filtered = applyTransactionFilters(transactions as TransactionLike[], {
-            until: options.until ? parseDate(options.until) : undefined,
-            approved: options.approved,
-            status: options.status,
-            minAmount: options.minAmount,
-            maxAmount: options.maxAmount,
-          });
-
-          const summary = summarizeTransactions(
-            filtered as SummaryTransaction[],
-            options.top ? { top: options.top } : undefined
-          );
-          outputJson(summary);
-        }
-      )
-    );
-
-  cmd
+  const findTransfersCmd = cmd
     .command('find-transfers')
-    .description('Find candidate transfer matches for a transaction across accounts')
-    .argument('<id>', 'Transaction ID')
-    .option('-b, --budget <id>', 'Budget ID')
-    .option('--days <number>', 'Maximum date difference in days (default: 3)', parseIntegerOption)
-    .option('--since <date>', 'Search transactions since date (defaults to source date minus --days)')
-    .action(
-      withErrorHandling(
-        async (
-          id: string,
-          options: {
-            budget?: string;
-            days?: number;
-            since?: string;
-          } & CommandOptions
-        ) => {
-          const maxDays = options.days ?? 3;
-          const source = await client.getTransaction(id, options.budget);
-
-          const sinceDate = options.since
-            ? parseDate(options.since)
-            : dayjs(source.date).subtract(maxDays, 'day').format('YYYY-MM-DD');
-
-          const result = await client.getTransactions({
-            budgetId: options.budget,
-            sinceDate,
-          });
-
-          const allTransactions = result?.transactions || [];
-          const candidates = findTransferCandidates(
-            source as SummaryTransaction,
-            allTransactions as SummaryTransaction[],
-            { maxDays }
-          );
-
-          outputJson({ source, candidates });
-        }
-      )
-    );
+    .description(TX_HELP.findTransfers)
+    .argument('<id>', TX_HELP.id);
+  addOptions(
+    findTransfersCmd,
+    new Option('--days <n>', TX_HELP.days).argParser(parseDaysOption).default(DEFAULT_TRANSFER_DAYS),
+    new Option('--since <date>', TX_HELP.findSince),
+    budgetOption()
+  );
+  addExamples(
+    findTransfersCmd,
+    ['ynab transactions find-transfers <id>', 'ynab transactions find-transfers <id> --days 7'],
+    'Returns { source, candidates }; each candidate has the transaction, date_difference_days,\n' +
+      'already_linked and has_transfer_payee. Nothing is changed.'
+  );
+  findTransfersCmd.action(
+    withErrorHandling(async (id: string, options: Omit<FindTransfersOptions, 'id'>) => {
+      outputJson(await findTransfers({ ...options, id }));
+    })
+  );
 
   return cmd;
 }

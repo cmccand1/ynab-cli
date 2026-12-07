@@ -204,6 +204,8 @@ export function validateBatchUpdates(data: unknown): SaveTransactionWithIdOrImpo
     const given = Object.fromEntries(
       Object.entries(item).filter(([key, value]) => !((key === 'id' || key === 'import_id') && value === null))
     );
+    // YNAB uses payee_name only while payee_id is null; without it an update keeps the old payee
+    if (given.payee_name !== undefined && given.payee_id === undefined) given.payee_id = null;
     const fields = readFields(given, where, UPDATE_FIELDS, { subtransactions: NO_SPLITS_IN_BATCH });
     if (fields.id === undefined && fields.import_id === undefined) {
       invalid(`${where} needs "id" or "import_id" to say which transaction to update.`);
@@ -220,8 +222,6 @@ export function validateBatchUpdates(data: unknown): SaveTransactionWithIdOrImpo
         `Add at least one of: ${WRITE_FIELDS.join(', ')}.`
       );
     }
-    // YNAB uses payee_name only while payee_id is null, so say so explicitly
-    if (fields.payee_name !== undefined && fields.payee_id === undefined) fields.payee_id = null;
     return fields as SaveTransactionWithIdOrImportId;
   });
 }

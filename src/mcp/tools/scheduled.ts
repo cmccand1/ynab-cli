@@ -1,5 +1,5 @@
 import { z } from 'zod/v3';
-import { CLEAR_WITH_EMPTY, HELP } from '../../lib/option-help.js';
+import { HELP } from '../../lib/option-help.js';
 import {
   SCHEDULED_HELP,
   SCHEDULE_FREQUENCIES,
@@ -15,29 +15,22 @@ import type { ToolDefinition } from '../registry.js';
 
 const idParam = { id: z.string().describe(HELP.scheduledId) };
 
-/** The fields of a scheduled transaction, worded as the CLI flags are. */
+/**
+ * The fields of a scheduled transaction, worded as the CLI flags are: the four basics are
+ * required on create, and everything is optional on update.
+ */
 function writeParams(mode: 'create' | 'update') {
   const update = mode === 'update';
-  const clearable = (text: string): string => (update ? `${text}; ${CLEAR_WITH_EMPTY}` : text);
-  const basics = {
-    account: z.string().describe(HELP.account),
-    date: z.string().describe(update ? SCHEDULED_HELP.nextDate : SCHEDULED_HELP.firstDate),
-    amount: z.number().describe(HELP.amount),
-    frequency: z.enum(SCHEDULE_FREQUENCIES).describe(SCHEDULED_HELP.frequency),
-  };
+  const basic = <T extends z.ZodTypeAny>(schema: T) => (update ? schema.optional() : schema);
   return {
-    ...(update
-      ? {
-          account: basics.account.optional(),
-          date: basics.date.optional(),
-          amount: basics.amount.optional(),
-          frequency: basics.frequency.optional(),
-        }
-      : basics),
-    payee: z.string().optional().describe(clearable(HELP.payee)),
+    account: basic(z.string()).describe(HELP.account),
+    date: basic(z.string()).describe(update ? SCHEDULED_HELP.nextDate : SCHEDULED_HELP.firstDate),
+    amount: basic(z.number()).describe(HELP.amount),
+    frequency: basic(z.enum(SCHEDULE_FREQUENCIES)).describe(SCHEDULED_HELP.frequency),
+    payee: z.string().optional().describe(update ? SCHEDULED_HELP.updatePayee : SCHEDULED_HELP.createPayee),
     payeeName: z.string().optional().describe(HELP.payeeName),
-    category: z.string().optional().describe(clearable(HELP.category)),
-    memo: z.string().optional().describe(clearable(HELP.memo)),
+    category: z.string().optional().describe(update ? SCHEDULED_HELP.updateCategory : HELP.category),
+    memo: z.string().optional().describe(update ? SCHEDULED_HELP.updateMemo : HELP.memo),
     ...flagColorParam(update),
     ...budgetParam,
     ...dryRunParam,
