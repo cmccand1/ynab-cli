@@ -436,7 +436,8 @@ export async function approveTransactions(o: TransactionApproveOptions) {
     for (const body of bodies) requests.push(await planRequest('PATCH', '/transactions', body, o.budget));
     return dryRunResult(requests, { approved: ids.length, transaction_ids: ids });
   }
-  if (bodies.length === 0) return { approved: 0, transaction_ids: [] };
+  // Nothing to send, so no server_knowledge to report; the key stays so the shape does not change
+  if (bodies.length === 0) return { approved: 0, transaction_ids: [], server_knowledge: null };
 
   const applied: string[] = [];
   let serverKnowledge: number | undefined;

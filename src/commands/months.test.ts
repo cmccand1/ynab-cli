@@ -137,8 +137,11 @@ describe('ynab money-movements', () => {
   });
 
   it('groups', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-03-31T23:30:00Z') });
     await movements('groups', '--month', 'current', '--limit', '1');
-    expect(mock.getMoneyMovementGroups).toHaveBeenLastCalledWith('current', undefined);
+    vi.useRealTimers();
+    // "current" is sent as the calendar month in UTC
+    expect(mock.getMoneyMovementGroups).toHaveBeenLastCalledWith('2026-03-01', undefined);
     expect(out).toHaveBeenLastCalledWith([{ id: 'g1', month: '2026-03-01', group_created_at: '2026-03-02T10:00:00Z' }]);
   });
 

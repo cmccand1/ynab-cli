@@ -58,7 +58,7 @@ These hold for every command. `ynab --help` prints the same list, and each comma
 | --- | --- |
 | **Output** | One JSON document on stdout. `--compact` (`-c`) prints it on one line. |
 | **Errors** | One JSON document on stderr, nothing on stdout: `{"error": {"name", "detail", "statusCode", "hint"}}`. `hint` says what to run or change. |
-| **Exit codes** | `0` ok, `1` unexpected error, `2` invalid usage or input, `3` not authenticated, `4` not found, `5` conflict or failed check, `6` rate limited. |
+| **Exit codes** | `0` ok, `2` invalid usage or input, `3` not authenticated, `4` not found, `5` conflict or failed check, `6` rate limited, `1` anything else (no network, not supported by the API, a YNAB server error); the error's `statusCode` says which. |
 | **Amounts** | Currency units in and out (`12.34`), negative for an outflow. Never YNAB's milliunits, except in `ynab api` and inside `--dry-run` request bodies, which show exactly what goes over the wire. |
 | **Dates** | `YYYY-MM-DD`, checked strictly. Months are `YYYY-MM` or `current`. |
 | **Names** | Budgets, accounts, categories, category groups and payees are given by ID or by exact name: `--account Checking`, `--category "Dining Out"`. An ambiguous name is an error that lists the IDs. |

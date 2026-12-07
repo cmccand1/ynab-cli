@@ -30,8 +30,9 @@ Conventions (the same for every command):
   Clearing On an update, "" clears a value: --memo "" --category "" --flag-color ""
   JSON     Options that take JSON accept inline JSON, @file, or - for stdin
   Budget   --budget, else "ynab budgets set-default", else YNAB_BUDGET_ID
-  Exit     0 ok, 1 unexpected error, 2 invalid usage or input, 3 not authenticated,
-           4 not found, 5 conflict or failed check, 6 rate limited
+  Exit     0 ok, 2 invalid usage or input, 3 not authenticated, 4 not found,
+           5 conflict or failed check, 6 rate limited, 1 anything else (network,
+           not supported by the API, YNAB error); "statusCode" in the error says which
 
 Examples:
   ynab auth status

@@ -43,15 +43,26 @@ export interface MoneyMovementListOptions extends Omit<ListOutputOptions, 'lastK
   budget?: string;
 }
 
+/**
+ * The month for the money movement requests. Their API documentation does not promise to take
+ * "current" as the months endpoints do, so it is sent as the current calendar month in UTC,
+ * which is how YNAB defines it.
+ */
+function movementMonth(input: string | undefined): string | undefined {
+  if (input === undefined) return undefined;
+  const month = parseMonth(input);
+  return month === 'current' ? `${new Date().toISOString().slice(0, 7)}-01` : month;
+}
+
 export async function listMoneyMovements(o: MoneyMovementListOptions) {
-  const month = o.month === undefined ? undefined : parseMonth(o.month);
+  const month = movementMonth(o.month);
   validateListOptions(o);
   const result = await client.getMoneyMovements(month, o.budget);
   return shapeList('money_movements', result.money_movements, result.server_knowledge, o);
 }
 
 export async function listMoneyMovementGroups(o: MoneyMovementListOptions) {
-  const month = o.month === undefined ? undefined : parseMonth(o.month);
+  const month = movementMonth(o.month);
   validateListOptions(o);
   const result = await client.getMoneyMovementGroups(month, o.budget);
   return shapeList('money_movement_groups', result.money_movement_groups, result.server_knowledge, o);
