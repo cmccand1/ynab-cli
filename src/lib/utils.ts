@@ -8,8 +8,29 @@ export function amountToMilliunits(amount: number): number {
   return Math.round(amount * 1000);
 }
 
+/**
+ * A value that must be printed exactly as it is: convertMilliunitsToAmounts leaves it alone.
+ * Used for the request bodies in a dry run, which are in YNAB's milliunits.
+ */
+export class Raw {
+  constructor(public readonly value: unknown) {}
+  toJSON(): unknown {
+    return this.value;
+  }
+}
+
+export function raw(value: unknown): Raw {
+  return new Raw(value);
+}
+
+/**
+ * Convert every amount field from milliunits to currency units, recursively.
+ * The maps in debt_interest_rates hold percentages in the same thousandths encoding
+ * (7500 = 7.5%), so they come out as percentages.
+ */
 export function convertMilliunitsToAmounts(data: unknown): unknown {
   if (data === null || data === undefined) return data;
+  if (data instanceof Raw) return data;
   if (Array.isArray(data)) return data.map(convertMilliunitsToAmounts);
   if (typeof data !== 'object') return data;
 
@@ -67,22 +88,37 @@ function isDebtAmountMapField(fieldName: string): boolean {
   return debtAmountMapFields.includes(fieldName);
 }
 
-export function parseApprovedFilter(value: string): boolean {
+export function parseApprovedFilter(value: string | boolean): boolean {
+  if (typeof value === 'boolean') return value;
   const normalized = value.toLowerCase();
   if (normalized !== 'true' && normalized !== 'false') {
-    throw new YnabCliError(`--approved must be 'true' or 'false', got '${value}'`, 400);
+    throw new YnabCliError(`The approved filter must be true or false (got "${value}").`, 400);
   }
   return normalized === 'true';
 }
 
-export function parseStatusFilter(value: string): string[] {
-  const statuses = value.split(',').map((s) => s.trim().toLowerCase());
-  const validStatuses = ['cleared', 'uncleared', 'reconciled'];
+export const CLEARED_STATUSES = ['cleared', 'uncleared', 'reconciled'] as const;
+export type ClearedStatus = (typeof CLEARED_STATUSES)[number];
 
+export const FLAG_COLORS = ['red', 'orange', 'yellow', 'green', 'blue', 'purple'] as const;
+export type FlagColor = (typeof FLAG_COLORS)[number];
+
+export const TRANSACTION_TYPES = ['uncategorized', 'unapproved'] as const;
+
+/** Parse a comma-separated list of cleared statuses, as taken by the --cleared filter. */
+export function parseStatusFilter(value: string): string[] {
+  const statuses = value
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter((s) => s !== '');
+
+  if (statuses.length === 0) {
+    throw new YnabCliError(`Cleared status is empty. Must be one or more of: ${CLEARED_STATUSES.join(', ')}`, 400);
+  }
   for (const status of statuses) {
-    if (!validStatuses.includes(status)) {
+    if (!(CLEARED_STATUSES as readonly string[]).includes(status)) {
       throw new YnabCliError(
-        `Invalid status '${status}'. Must be one of: ${validStatuses.join(', ')}`,
+        `Invalid cleared status '${status}'. Must be one of: ${CLEARED_STATUSES.join(', ')}`,
         400
       );
     }
@@ -91,13 +127,13 @@ export function parseStatusFilter(value: string): string[] {
   return statuses;
 }
 
-export type TransactionTypeFilter = 'uncategorized' | 'unapproved';
+export type TransactionTypeFilter = (typeof TRANSACTION_TYPES)[number];
 
 export function parseTypeFilter(value?: string): TransactionTypeFilter | undefined {
   if (value === undefined) return undefined;
 
   const normalized = value.toLowerCase();
-  const validTypes = ['uncategorized', 'unapproved'];
+  const validTypes: readonly string[] = TRANSACTION_TYPES;
 
   if (!validTypes.includes(normalized)) {
     throw new YnabCliError(
@@ -119,14 +155,22 @@ export type TransactionLike = {
 export function applyTransactionFilters<T extends TransactionLike>(
   transactions: T[],
   filters: {
+    since?: string;
     until?: string;
-    approved?: string;
+    approved?: string | boolean;
+    /** Comma-separated cleared statuses */
+    cleared?: string;
+    /** Deprecated name for `cleared` */
     status?: string;
     minAmount?: number;
     maxAmount?: number;
   }
 ): T[] {
   let filtered = transactions;
+
+  if (filters.since) {
+    filtered = filtered.filter((t) => t.date >= filters.since!);
+  }
 
   if (filters.until) {
     filtered = filtered.filter((t) => t.date <= filters.until!);
@@ -137,8 +181,9 @@ export function applyTransactionFilters<T extends TransactionLike>(
     filtered = filtered.filter((t) => t.approved === approvedValue);
   }
 
-  if (filters.status) {
-    const statuses = parseStatusFilter(filters.status);
+  const clearedFilter = filters.cleared ?? filters.status;
+  if (clearedFilter !== undefined) {
+    const statuses = parseStatusFilter(clearedFilter);
     filtered = filtered.filter((t) => statuses.includes(t.cleared.toLowerCase()));
   }
 
@@ -282,10 +327,42 @@ export function findTransferCandidates(
     .sort((a, b) => a.date_difference_days - b.date_difference_days);
 }
 
+export function parseFieldList(fields: string): string[] {
+  const fieldList = fields
+    .split(',')
+    .map((f) => f.trim())
+    .filter((f) => f !== '');
+  if (fieldList.length === 0) {
+    throw new YnabCliError('--fields is empty. Pass a comma-separated list, for example: --fields id,date,amount', 400);
+  }
+  return fieldList;
+}
+
+/**
+ * Keep only the named top-level fields of each item. A name that no item has is an error
+ * (it lists the fields that exist) instead of a silently narrower result.
+ */
 export function applyFieldSelection<T>(items: T[], fields?: string): Partial<T>[] {
   if (!fields) return items;
 
-  const fieldList = fields.split(',').map((f) => f.trim());
+  const fieldList = parseFieldList(fields);
+  if (items.length > 0) {
+    const known = new Set<string>();
+    for (const item of items) {
+      if (typeof item === 'object' && item !== null) {
+        for (const key of Object.keys(item)) known.add(key);
+      }
+    }
+    const unknown = fieldList.filter((f) => !known.has(f));
+    if (unknown.length > 0) {
+      throw new YnabCliError(
+        `Unknown field${unknown.length === 1 ? '' : 's'} in --fields: ${unknown.join(', ')}. ` +
+          `Available: ${[...known].sort().join(', ')}`,
+        400
+      );
+    }
+  }
+
   return items.map((item) => {
     const filtered: Partial<T> = {};
     const itemRecord = item as Record<string, unknown>;

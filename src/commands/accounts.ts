@@ -1,175 +1,124 @@
-import { Command } from 'commander';
-import { client } from '../lib/api-client.js';
+import { Command, Option } from 'commander';
+import { withErrorHandling } from '../lib/command-utils.js';
+import type { ListOutputOptions } from '../lib/list.js';
+import {
+  ACCOUNT_HELP,
+  ACCOUNT_TYPES,
+  createAccount,
+  listAccountTransactions,
+  listAccounts,
+  reconcileAccount,
+  viewAccount,
+  type AccountCreateOptions,
+  type AccountReconcileOptions,
+} from '../lib/operations/accounts.js';
+import type { TransactionListOptions } from '../lib/operations/transaction-list.js';
+import { HELP } from '../lib/option-help.js';
+import {
+  activeOption,
+  addExamples,
+  addListOutputOptions,
+  addOptions,
+  addTransactionFilterOptions,
+  amountOption,
+  budgetOption,
+  dryRunOption,
+  fieldsOption,
+} from '../lib/options.js';
 import { outputJson } from '../lib/output.js';
-import { withErrorHandling, parseNumberOption } from '../lib/command-utils.js';
-import { YnabCliError } from '../lib/errors.js';
-import { amountToMilliunits, applyFieldSelection, milliunitsToAmount } from '../lib/utils.js';
-import { parseDate, todayDate } from '../lib/dates.js';
-
-const UPDATE_CHUNK = 500;
-import type { CommandOptions } from '../types/index.js';
 
 export function createAccountsCommand(): Command {
-  const cmd = new Command('accounts').description('Account operations');
+  const cmd = new Command('accounts').description('List, view, create and reconcile accounts');
 
-  cmd
-    .command('list')
-    .description('List all accounts')
-    .option('-b, --budget <id>', 'Budget ID')
-    .action(
-      withErrorHandling(async (options: CommandOptions) => {
-        const result = await client.getAccounts(options.budget);
-        outputJson(result?.accounts);
-      })
-    );
+  const list = cmd.command('list').description(ACCOUNT_HELP.list);
+  addOptions(list, budgetOption(), activeOption());
+  addListOutputOptions(list);
+  addExamples(list, [
+    'ynab accounts list --active --fields id,name,type,balance',
+    'ynab accounts list --limit 5',
+    'ynab accounts list --last-knowledge 1234',
+  ]);
+  list.action(
+    withErrorHandling(async (options: { budget?: string; active?: boolean } & ListOutputOptions) => {
+      outputJson(await listAccounts(options));
+    })
+  );
 
-  cmd
-    .command('view')
-    .description('View account details')
-    .argument('<id>', 'Account ID')
-    .option('-b, --budget <id>', 'Budget ID')
-    .action(
-      withErrorHandling(async (id: string, options: CommandOptions) => {
-        const account = await client.getAccount(id, options.budget);
-        outputJson(account);
-      })
-    );
+  const view = cmd.command('view').description(ACCOUNT_HELP.view).argument('<account>', HELP.account);
+  addOptions(view, budgetOption(), fieldsOption());
+  addExamples(view, [
+    'ynab accounts view "Checking"',
+    'ynab accounts view <account-id> --fields id,name,balance,cleared_balance,uncleared_balance',
+  ]);
+  view.action(
+    withErrorHandling(async (account: string, options: { budget?: string; fields?: string }) => {
+      outputJson(await viewAccount({ ...options, account }));
+    })
+  );
 
-  cmd
+  const create = cmd
+    .command('create')
+    .description(ACCOUNT_HELP.create)
+    .requiredOption('--name <name>', ACCOUNT_HELP.name)
+    .addOption(new Option('--type <type>', ACCOUNT_HELP.type).choices([...ACCOUNT_TYPES]).makeOptionMandatory())
+    .addOption(amountOption(ACCOUNT_HELP.openingBalance, '--balance <amount>').makeOptionMandatory());
+  addOptions(create, budgetOption(), dryRunOption());
+  addExamples(
+    create,
+    [
+      'ynab accounts create --name "Emergency Fund" --type savings --balance 2500',
+      'ynab accounts create --name "Visa" --type creditCard --balance -250.00',
+      'ynab accounts create --name "Emergency Fund" --type savings --balance 2500 --dry-run',
+    ],
+    ACCOUNT_HELP.createNote
+  );
+  create.action(
+    withErrorHandling(async (options: AccountCreateOptions) => {
+      outputJson(await createAccount(options));
+    })
+  );
+
+  const transactions = cmd
     .command('transactions')
-    .description('List transactions for account')
-    .argument('<id>', 'Account ID')
-    .option('-b, --budget <id>', 'Budget ID')
-    .option('--since <date>', 'Filter transactions since date')
-    .option('--type <type>', 'Filter by transaction type: uncategorized or unapproved')
-    .option(
-      '--fields <fields>',
-      'Comma-separated list of fields to include (e.g., id,date,amount,memo)'
-    )
-    .action(
-      withErrorHandling(
-        async (
-          id: string,
-          options: {
-            budget?: string;
-            since?: string;
-            type?: string;
-            fields?: string;
-          } & CommandOptions
-        ) => {
-          const result = await client.getTransactionsByAccount(id, {
-            budgetId: options.budget,
-            sinceDate: options.since ? parseDate(options.since) : undefined,
-            type: options.type,
-          });
-          const transactions = result?.transactions || [];
-          outputJson(applyFieldSelection(transactions, options.fields));
-        }
-      )
-    );
+    .description(ACCOUNT_HELP.transactions)
+    .argument('<account>', HELP.account);
+  addOptions(transactions, budgetOption());
+  addTransactionFilterOptions(transactions, { omit: ['account'] });
+  addListOutputOptions(transactions);
+  addExamples(transactions, [
+    'ynab accounts transactions "Checking" --since 2026-01-01 --fields id,date,amount,payee_name,cleared',
+    'ynab accounts transactions "Checking" --cleared cleared,uncleared --limit 50',
+    'ynab accounts transactions <account-id> --month 2026-03 --approved false',
+    'ynab accounts transactions <account-id> --last-knowledge 1234',
+  ]);
+  transactions.action(
+    withErrorHandling(async (account: string, options: TransactionListOptions) => {
+      outputJson(await listAccountTransactions({ ...options, account }));
+    })
+  );
 
-  cmd
+  const reconcile = cmd
     .command('reconcile')
-    .description(
-      'Reconcile an account against its real balance: check that YNAB\'s cleared balance equals it, ' +
-        'then mark every cleared transaction reconciled. Uncleared (pending) transactions are left alone. ' +
-        "YNAB's last-reconciled date can only be set by pressing Reconcile in the YNAB app.\n\n" +
-        'Examples:\n' +
-        '  ynab accounts reconcile <id> --balance 1144.79 --dry-run\n' +
-        '  ynab accounts reconcile <card-id> --balance -2965.38\n' +
-        '  ynab accounts reconcile <id> --balance 100 --adjust'
-    )
-    .argument('<id>', 'Account ID')
-    .requiredOption(
-      '--balance <amount>',
-      'Real cleared balance from the bank, in dollars (negative for money owed on a card)',
-      parseNumberOption
-    )
-    .option(
-      '--adjust',
-      'If the cleared balance differs, record the difference as a "Reconciliation Balance Adjustment" in Ready to Assign'
-    )
-    .option('--dry-run', 'Report what would change without writing anything')
-    .option('-b, --budget <id>', 'Budget ID')
-    .action(
-      withErrorHandling(
-        async (
-          id: string,
-          options: { balance: number; adjust?: boolean; dryRun?: boolean } & CommandOptions
-        ) => {
-          const account = await client.getAccount(id, options.budget);
-          const target = amountToMilliunits(options.balance);
-          const difference = target - account.cleared_balance;
-
-          const { transactions } = await client.getTransactionsByAccount(id, { budgetId: options.budget });
-          const toReconcile = transactions.filter((t) => !t.deleted && t.cleared === 'cleared');
-
-          const summary = {
-            account: account.name,
-            statement_balance: options.balance,
-            cleared_balance_before: milliunitsToAmount(account.cleared_balance),
-            difference: milliunitsToAmount(difference),
-            transactions_to_reconcile: toReconcile.length,
-          };
-
-          if (difference !== 0 && !options.adjust) {
-            throw new YnabCliError(
-              `Cleared balance ${summary.cleared_balance_before} does not match ${options.balance} ` +
-                `(difference ${summary.difference}). Find the transactions causing it, or rerun with --adjust ` +
-                'to record the difference as a balance adjustment.',
-              409
-            );
-          }
-
-          if (options.dryRun) {
-            outputJson({ ...summary, adjustment_needed: difference !== 0, dry_run: true });
-            return;
-          }
-
-          let adjustmentId: string | undefined;
-          if (difference !== 0) {
-            const { category_groups } = await client.getCategories(options.budget);
-            const readyToAssign = category_groups
-              .find((g) => g.name === 'Internal Master Category')
-              ?.categories.find((c) => c.name.startsWith('Inflow'));
-            const created = await client.createTransaction(
-              {
-                transaction: {
-                  account_id: id,
-                  date: todayDate(),
-                  amount: difference,
-                  payee_name: 'Reconciliation Balance Adjustment',
-                  category_id: readyToAssign?.id,
-                  memo: 'Entered by ynab accounts reconcile',
-                  cleared: 'reconciled',
-                  approved: true,
-                },
-              },
-              options.budget
-            );
-            adjustmentId = created?.id;
-          }
-
-          for (let i = 0; i < toReconcile.length; i += UPDATE_CHUNK) {
-            await client.updateTransactions(
-              {
-                transactions: toReconcile
-                  .slice(i, i + UPDATE_CHUNK)
-                  .map((t) => ({ id: t.id, cleared: 'reconciled' as const })),
-              },
-              options.budget
-            );
-          }
-
-          outputJson({
-            ...summary,
-            adjustment_transaction_id: adjustmentId ?? null,
-            reconciled: toReconcile.length,
-            note: 'Press Reconcile in the YNAB app to record the reconciliation date.',
-          });
-        }
-      )
-    );
+    .description(ACCOUNT_HELP.reconcile)
+    .argument('<account>', HELP.account)
+    .addOption(amountOption(ACCOUNT_HELP.statementBalance, '--balance <amount>').makeOptionMandatory())
+    .option('--adjust', ACCOUNT_HELP.adjust);
+  addOptions(reconcile, budgetOption(), dryRunOption());
+  addExamples(
+    reconcile,
+    [
+      'ynab accounts reconcile "Checking" --balance 1144.79 --dry-run',
+      'ynab accounts reconcile "Checking" --balance 1144.79',
+      'ynab accounts reconcile <account-id> --balance -2965.38',
+      'ynab accounts reconcile "Checking" --balance 1100 --adjust --dry-run',
+    ],
+    ACCOUNT_HELP.reconcileNote
+  );
+  reconcile.action(
+    withErrorHandling(async (account: string, options: Omit<AccountReconcileOptions, 'account'>) => {
+      outputJson(await reconcileAccount({ ...options, account }));
+    })
+  );
 
   return cmd;
 }

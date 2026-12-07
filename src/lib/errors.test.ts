@@ -31,11 +31,14 @@ describe('sanitizeErrorMessage', () => {
     expect(result).not.toContain('secret');
   });
 
-  it('should truncate long messages', () => {
-    const longMessage = 'Error: ' + 'x'.repeat(600);
-    const result = sanitizeErrorMessage(longMessage);
-    expect(result.length).toBe(503);
-    expect(result.endsWith('...')).toBe(true);
+  it('keeps a long validation message whole, and marks one it has to cut', () => {
+    const long = 'Error: ' + 'x'.repeat(600);
+    expect(sanitizeErrorMessage(long)).toBe(long);
+
+    const huge = 'x'.repeat(5000);
+    const result = sanitizeErrorMessage(huge);
+    expect(result.length).toBeLessThan(2100);
+    expect(result.endsWith('... (truncated)')).toBe(true);
   });
 
   it('should not modify safe messages', () => {

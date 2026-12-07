@@ -4,113 +4,105 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-YNAB CLI is a command-line interface for You Need a Budget (YNAB) designed for LLMs and developers to interface with YNAB budgets. The CLI outputs JSON by default and provides built-in filtering capabilities to reduce dependency on external tools.
+YNAB CLI is a command-line interface and MCP server for You Need a Budget (YNAB), built for LLM agents and scripts. Every command prints JSON, takes all of its input from flags, arguments or stdin, and follows one set of conventions (below). Run `ynab --help` to see them as a user does.
 
 ## Development Commands
 
-### Running and Building
 ```bash
-bun run dev          # Run CLI in development mode (no build required)
-bun run build        # Build for production using tsup
-bun run link         # Build and link globally (makes `ynab` available system-wide)
-bun run start        # Run built CLI from dist/
+bun run dev <command>   # Run the CLI from source (same as: bun run src/cli.ts <command>)
+bun run build           # Bundle src/cli.ts into dist/cli.js with tsup
+bun run link            # Build and link globally (makes `ynab` available system-wide)
 
-# Testing the CLI locally
-bun run src/cli.ts <command>     # Run directly without building
-bun dist/cli.js <command>        # Run after building
-```
-
-### Quality Checks
-```bash
-bun run typecheck    # Type check without emitting files
-bun run lint         # Lint TypeScript files in src/
-bun test             # Run vitest tests
+bun run typecheck       # tsc --noEmit
+bun run lint            # oxlint src
+bun run test            # Vitest (see Testing)
+bun run docs            # Regenerate the command reference in README.md
 ```
 
 ## Architecture
 
-### Core Structure
-
-The CLI follows a command-based architecture built on Commander.js:
-
-- **src/cli.ts**: Entry point that registers all commands and handles global flags (`--compact`, `--output`, `--budget`)
-- **src/commands/**: Each file exports a `create*Command()` function that returns a Commander Command
-  - Commands: auth, user, budgets, accounts, categories, transactions, scheduled, payees, months, api
-- **src/lib/**: Shared utilities and core functionality
-  - **api-client.ts**: Main YNAB API wrapper (`YnabClient` class) - single source of truth for API calls
-  - **auth.ts**: OS keychain integration via @napi-rs/keyring for secure token storage
-  - **config.ts**: Application config management via `conf` package (stores default budget ID)
-  - **output.ts**: JSON output formatting with automatic milliunit conversion
-  - **utils.ts**: Currency conversion, date formatting, filtering, field selection
-  - **errors.ts**: Centralized error handling for YNAB API errors
-  - **command-utils.ts**: Shared command helpers
-  - **category-goals.ts**: Goal validation, the dry run and the post-write check for category updates (shared by the CLI and MCP)
-- **src/types/**: TypeScript type definitions
-
-### Authentication Flow
-
-1. Priority order: CLI keychain → `YNAB_API_KEY` env var
-2. Default budget: `--budget` flag → config file → `YNAB_BUDGET_ID` env var
-3. Tokens stored in OS keychain via @napi-rs/keyring (service: 'ynab-cli', account: 'access-token')
-
-### Currency Handling
-
-**Critical**: All amounts are automatically converted between YNAB's milliunit format (1000 = $1.00) and dollars:
-
-- **Input**: User provides amounts in dollars (e.g., `--min-amount 100`)
-- **Internal**: Code uses `amountToMilliunits()` to convert dollars to milliunits for API calls
-- **Output**: `convertMilliunitsToAmounts()` recursively converts all amount fields in JSON output to dollars
-- Fields converted: `amount`, `balance`, `*_balance`, `budgeted`, `activity`, `available`, `goal_target`, `*_amount`
-
-### Output System
-
-All commands use `outputJson()` from src/lib/output.ts which:
-1. Recursively converts milliunits to dollar amounts
-2. Formats as JSON (pretty or compact based on `--compact` flag)
-3. Writes to file or stdout based on `--output` flag
-
-List commands return arrays directly (not wrapped in objects) for easy piping to other tools.
-
-### Error Handling
-
-Command actions are wrapped in `withErrorHandling()` from src/lib/command-utils.ts, which passes any thrown error (YNAB API errors and `YnabCliError`) to `handleYnabError()` in src/lib/errors.ts. Errors, including Commander's own usage errors, are written to stderr as JSON with exit code 1 (stdout only ever holds results):
-```json
-{
-  "error": {
-    "name": "error_name",
-    "detail": "Error detail",
-    "statusCode": 400
-  }
-}
+```
+src/cli.ts                      Entry point: parses argv, prints errors
+src/program.ts                  Builds the Commander tree; usage errors as JSON; root help
+src/commands/<resource>.ts      Commander wiring only: flags -> operation -> outputJson
+src/mcp/tools/<resource>.ts     MCP ToolDefinition[]: zod params -> the SAME operation
+src/mcp/server.ts               TOOLS (every tool), search_tools, the stdio server
+src/lib/operations/<resource>.ts  One function per operation: validate, call client, return data
+src/lib/api-client.ts           YnabClient: the only code that calls the ynab SDK
 ```
 
-## Adding New Commands
+An operation takes one options object whose keys are the CLI flag and argument names in camelCase (`{ account, since, dryRun, budget }`) and returns the data to print. The CLI command and the MCP tool both call it, so they validate, behave and answer identically. Operations never print and never exit; they throw `YnabCliError`.
 
-1. Create or modify file in src/commands/
-2. Export a `create*Command()` function that returns a Commander Command
-3. Register in src/cli.ts
-4. Use `client` from src/lib/api-client.ts for API calls
-5. Use `outputJson()` for JSON output
-6. Handle milliunits conversion:
-   - Input: Use `amountToMilliunits()` for user-provided amounts
-   - Output: Automatic via `outputJson()` - don't manually convert
+Shared building blocks in `src/lib/`:
+
+- **options.ts**: one builder per shared flag (`budgetOption`, `fieldsOption`, `limitOption`, `lastKnowledgeOption`, `dryRunOption`, `yesOption`, `activeOption`, `amountOption`, `approvedOption`, `clearedOption`, `flagColorOption`, `addTransactionFilterOptions`, `addListOutputOptions`, `addExamples`, `deprecatedOption` + `pick`). A flag that exists here is never declared inline.
+- **option-help.ts**: `HELP.*` wording shared by CLI flags and MCP parameters. **mcp/params.ts** mirrors the builders as zod fragments.
+- **resolve.ts**: `resolveAccountId`, `resolveCategoryId`, `resolveCategoryGroupId`, `resolvePayeeId` (ID, or exact name looked up).
+- **list.ts**: `validateListOptions`, `shapeList`, `shapeItem`, `onlyActive`.
+- **dry-run.ts**: `planRequest`, `dryRunResult`.
+- **dates.ts**: `parseDate` (strict `YYYY-MM-DD`), `parseMonth` (`YYYY-MM`, `YYYY-MM-DD`, `current`).
+- **input.ts**: `readJsonInput` (inline JSON, `@file`, `-` for stdin).
+- **errors.ts**: `YnabCliError(detail, statusCode, { hint })`, `describeError`, exit codes.
+- **output.ts**: `outputJson` (converts amounts), `outputError`; `raw()` in utils.ts marks a value that must print unconverted.
+- **operations/transaction-list.ts**: `fetchTransactions` / `listTransactions`, behind every command that lists or aggregates transactions.
+- **operations/write-fields.ts**: `buildSharedWriteFields`, the inputs transactions and scheduled transactions share.
+- **category-goals.ts**: goal validation and the post-write check for category updates.
+- **auth.ts** (OS keychain via @napi-rs/keyring), **config.ts** (default budget via `conf`).
+
+## Conventions
+
+`src/conventions.test.ts` checks these against the real command tree and MCP tool list; a command that breaks one fails there.
+
+1. **Flags**: one spelling per concept. `--account`, `--category`, `--group`, `--payee`, `--budget` take an ID or an exact name; no `-id` suffixes. Old spellings stay as hidden `deprecatedOption`s. The same long flag has the same value placeholder everywhere.
+2. **Required inputs** use `requiredOption`; enumerations use `Option.choices()` from a shared constant (and `z.enum` of the same constant in MCP). The operation validates too, because MCP callers skip Commander.
+3. **Amounts** are currency units in and out, negative for outflow. Input goes through `amountToMilliunits`; output is converted by `outputJson` from YNAB's milliunits by field name (`amount`, `balance`, `*_balance`, `budgeted`, `activity`, `goal_target`, `*_amount`, ...; see `isAmountField` in utils.ts). Never convert output by hand: keep computed amounts in milliunits under a name the converter knows.
+4. **Dates** are strict `YYYY-MM-DD`; months are `YYYY-MM`, `YYYY-MM-DD` or `current`.
+5. **Booleans** that can go either way are `--flag [true|false]`. An empty string clears a value on update (`--memo ""`). An update with nothing to change is a 400.
+6. **Lists** print a bare array, or `{ <key>: [...], server_knowledge }` with `--last-knowledge`. Every list takes `--fields` and `--limit`; `--active` where rows can be deleted, closed or hidden.
+7. **Writes** return the entity written (deletes return the deleted entity); bulk writes return a count, `transaction_ids` and `server_knowledge`. No prose in results.
+8. **Every write takes `--dry-run`**: `{ dry_run: true, requests: [{ method, path, body }], ...context }`, where the requests are exactly what the real run sends (bodies in milliunits). Parity tests prove this.
+9. **Deletes need `--yes`** (or `--dry-run`). Nothing prompts, except `auth login` asking for the token when a person runs it at a terminal.
+10. **JSON options** (`--transactions`, `--splits`, `--data`) accept inline JSON, `@file` or `-`.
+11. **Errors** go to stderr as `{"error": {"name", "detail", "statusCode", "hint"}}`; stdout holds only results. Exit codes: 0 ok, 1 error, 2 invalid usage or input (400/422), 3 not authenticated (401/403), 4 not found (404), 5 conflict or failed check (409), 6 rate limited (429).
+12. **Help**: a plain one or two sentence description, and examples through `addExamples` only.
+13. **MCP**: one tool per command (`cli: '<resource> <verb>'`), whose parameters are the command's arguments and visible options in camelCase, minus `--yes`.
+
+## Adding a Command
+
+1. Write the operation in `src/lib/operations/<resource>.ts` (validate first, then requests; return data).
+2. Wire it in `src/commands/<resource>.ts` using the option builders; print with `outputJson`.
+3. Add the MCP tool in `src/mcp/tools/<resource>.ts` calling the same operation.
+4. Tests: a command test, and for a write a parity test (below).
+5. `bun run docs` to refresh the README reference; `bun run test` runs the conventions test.
+
+`src/commands/payees.ts`, `src/lib/operations/payees.ts` and `src/mcp/tools/payees.ts` are a compact example of all of it.
+
+## Authentication and Budget Selection
+
+1. Token: OS keychain (`ynab auth login`), then the `YNAB_API_KEY` environment variable.
+2. Budget: `--budget <id-or-name>`, then the config file (`ynab budgets set-default`), then `YNAB_BUDGET_ID`.
+
+## Testing
+
+Tests run on Vitest: `bun run test [files] [-t name]`. `bun test` (Bun's own runner) is disabled on purpose, because it shares mocked modules between test files and gives wrong results.
+
+- Command tests mock `../lib/api-client.js` and `../lib/output.js` and drive the Commander command.
+- Parity tests (`src/lib/operations/*.parity.test.ts`) use the real client and the real SDK with a fake `fetch` (`withFakeApi` in `src/test-support/fake-api.ts`) and assert that a dry run's requests equal the real run's writes.
+- `src/conventions.test.ts` enforces the conventions; `src/docs.test.ts` fails when the README reference is stale.
+- `YNAB_API_URL` points the client at another base URL (a local stand-in for the API when trying the CLI end to end).
 
 ## API Limitations
 
-YNAB API does not support updating accounts. That must be done through YNAB's web/mobile apps.
+YNAB API does not support updating or deleting accounts (creating is supported). That must be done through YNAB's web/mobile apps.
 
 Categories: the PATCH body (`SaveCategory`) accepts only `name`, `note`, `category_group_id`, `goal_target`, `goal_target_date`, `goal_needs_whole_amount` and `goal_frequency` (monthly/weekly/yearly, always a NEED goal). There is no writable `hidden`, `goal_type` or cadence multiplier, and YNAB silently ignores unknown fields, so verify goal writes against the response (see `verifyGoalApplied`).
 
 The `ynab` SDK is on v5. v5 inserted `untilDate` after `sinceDate` in the transaction list methods; when upgrading again, check positional parameters, not just types (`api-client.test.ts` pins them).
 
-The API does support creating payees, categories, category groups, and accounts (see the `create*` methods in the `ynab` SDK's `PayeesApi`, `CategoriesApi`, and `AccountsApi`). Before documenting an API limitation, confirm it against the SDK in `node_modules/ynab/dist/apis/` rather than prior docs.
-
-## Testing
-
-Tests use Vitest. Run with `bun test`.
+Before documenting an API limitation, confirm it against the SDK in `node_modules/ynab/dist/apis/` rather than prior docs.
 
 ## Build Configuration
 
-- **tsup.config.ts**: Bundles src/cli.ts → dist/cli.js as ESM
-- **package.json**: Type is "module" (ESM), main is dist/cli.js, bin is "ynab"
-- Shebang `#!/usr/bin/env bun` in src/cli.ts makes dist/cli.js directly executable
+- **tsup.config.ts**: bundles src/cli.ts into dist/cli.js as ESM and defines `__VERSION__` (src/lib/version.ts falls back to `0.0.0-dev` when run from source).
+- **package.json**: type is "module" (ESM), main is dist/cli.js, bin is "ynab".
+- The shebang `#!/usr/bin/env bun` in src/cli.ts makes dist/cli.js directly executable.

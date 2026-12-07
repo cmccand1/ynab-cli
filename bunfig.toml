@@ -1,0 +1,4 @@
+[test]
+# Tests run on Vitest ("bun run test"). "bun test" would use Bun's own runner, which shares
+# mocked modules between test files; this preload stops it with a pointer to the right command.
+preload = ["./scripts/use-vitest.ts"]

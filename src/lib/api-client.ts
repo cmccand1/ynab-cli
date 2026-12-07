@@ -1,6 +1,6 @@
 import * as ynab from 'ynab';
 import { config } from './config.js';
-import { YnabCliError, sanitizeApiError } from './errors.js';
+import { NETWORK_HINT, YnabCliError, sanitizeApiError } from './errors.js';
 import { auth, type ResolvedCredential } from './auth.js';
 import { parseTypeFilter } from './utils.js';
 
@@ -18,15 +18,88 @@ function isUnauthorizedError(error: unknown): boolean {
   return id === '401' && name === 'unauthorized';
 }
 
+const DEFAULT_API_URL = 'https://api.ynab.com/v1';
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The API base URL. YNAB_API_URL overrides it, for tests against a local stand-in server. */
+export function apiBaseUrl(): string {
+  return (process.env.YNAB_API_URL || DEFAULT_API_URL).replace(/\/+$/, '');
+}
+
+/**
+ * The one fetch every request goes through, from the SDK and from rawApiCall alike, so the
+ * failures the API itself cannot describe are reported the same way everywhere:
+ * no connection is a network_error, and a non-2xx answer that is not YNAB's JSON error
+ * (a proxy or maintenance page) becomes an api_error carrying the real HTTP status.
+ */
+async function ynabFetch(input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]): Promise<Response> {
+  let response: Response;
+  try {
+    response = await globalThis.fetch(input, init);
+  } catch (error) {
+    const reason = error instanceof Error && error.message ? `: ${error.message}` : '';
+    throw new YnabCliError(`Could not reach the YNAB API${reason}`, 503, { hint: NETWORK_HINT, name: 'network_error' });
+  }
+  if (response.ok) return response;
+
+  const text = await response.text();
+  let apiError: unknown;
+  try {
+    apiError = (JSON.parse(text) as { error?: unknown } | null)?.error;
+  } catch {
+    apiError = undefined;
+  }
+  if (typeof apiError !== 'object' || apiError === null) {
+    const snippet = text.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+    apiError = {
+      id: String(response.status),
+      name: 'api_error',
+      detail: `HTTP ${response.status} ${response.statusText}`.trim() + (snippet ? `: ${snippet}` : ''),
+    };
+  }
+  // The shape the SDK throws for an API error, so every caller handles one kind
+  throw { error: sanitizeApiError(apiError) };
+}
+
+function newApi(token: string): ynab.API {
+  const api = process.env.YNAB_API_URL ? new ynab.API(token, apiBaseUrl()) : new ynab.API(token);
+  // The SDK takes no fetch in its constructor; its request code reads it from this object.
+  // If a future SDK moves it, requests still work through the SDK's own fetch.
+  const settings = (api as unknown as { _configuration?: { configuration?: { fetchApi?: typeof ynabFetch } } })
+    ._configuration?.configuration;
+  if (settings) settings.fetchApi = ynabFetch;
+  return api;
+}
+
+/**
+ * An empty ID would turn a request for one item into a request for the whole collection
+ * (/transactions/ instead of /transactions/<id>), so refuse it before any request.
+ */
+function requireId(value: string, what: string): void {
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new YnabCliError(`${what} cannot be empty.`, 400);
+  }
+}
+
+export interface TransactionListParams {
+  budgetId?: string;
+  sinceDate?: string;
+  untilDate?: string;
+  type?: string;
+  lastKnowledgeOfServer?: number;
+}
+
 export class YnabClient {
   private api: ynab.API | null = null;
   private apiToken: string | null = null;
   private envVarWarningShown = false;
+  private budgetIdsByName = new Map<string, string>();
 
   clearApi(): void {
     this.api = null;
     this.apiToken = null;
     this.envVarWarningShown = false;
+    this.budgetIdsByName.clear();
   }
 
   private getApiForCredential(credential: ResolvedCredential): ynab.API {
@@ -34,28 +107,37 @@ export class YnabClient {
       return this.api;
     }
 
-    if (credential.source === 'environment' && !this.envVarWarningShown) {
+    // A note for a person at a terminal only: scripts and agents read stderr as JSON
+    if (credential.source === 'environment' && !this.envVarWarningShown && process.stderr.isTTY) {
       console.warn(
-        '\x1b[33m⚠️  WARNING: Using YNAB_API_KEY environment variable.\n' +
+        '\x1b[33mWarning: using the YNAB_API_KEY environment variable.\n' +
           'Environment variables may be visible to other processes.\n' +
-          'For better security, use: ynab auth login\x1b[0m\n'
+          'To store the token in the OS keychain instead, run: ynab auth login\x1b[0m\n'
       );
       this.envVarWarningShown = true;
     }
 
-    this.api = new ynab.API(credential.token);
+    this.api = newApi(credential.token);
     this.apiToken = credential.token;
     return this.api;
+  }
+
+  /**
+   * Ask YNAB whether a token works, without storing or caching it. Returns the user it
+   * belongs to; throws YNAB's 401 when the token is rejected.
+   */
+  async verifyToken(token: string) {
+    const response = await newApi(token).user.getUser();
+    return response.data.user;
   }
 
   private async resolveApi(): Promise<{ api: ynab.API; credential: ResolvedCredential }> {
     const credential = await auth.resolveCredential();
     if (!credential) {
       this.clearApi();
-      throw new YnabCliError(
-        'Not authenticated. Please run: ynab auth login or set YNAB_API_KEY environment variable',
-        401
-      );
+      throw new YnabCliError('Not authenticated: no YNAB access token is configured.', 401, {
+        hint: 'Run "ynab auth login", or set YNAB_API_KEY to a personal access token.',
+      });
     }
 
     return { api: this.getApiForCredential(credential), credential };
@@ -65,17 +147,53 @@ export class YnabClient {
     return (await this.resolveApi()).api;
   }
 
-  async getBudgetId(budgetIdOrDefault?: string): Promise<string> {
-    const budgetId = (budgetIdOrDefault && budgetIdOrDefault !== 'default' ? budgetIdOrDefault : undefined) || config.getDefaultBudget() || process.env.YNAB_BUDGET_ID;
+  /**
+   * Resolve the budget to use. An explicit value is a budget ID, "last-used", or a budget
+   * name (looked up once and cached). Without one: the default set with
+   * "ynab budgets set-default", then the YNAB_BUDGET_ID environment variable.
+   */
+  async getBudgetId(budgetIdOrName?: string): Promise<string> {
+    const explicit = budgetIdOrName?.trim();
+    if (budgetIdOrName !== undefined && explicit === '') {
+      throw new YnabCliError('Budget cannot be empty.', 400, {
+        hint: 'Pass a budget ID or name, or leave it out to use the default budget.',
+      });
+    }
+    if (explicit && explicit !== 'default') {
+      if (UUID_PATTERN.test(explicit) || explicit === 'last-used') return explicit;
+      return this.resolveBudgetName(explicit);
+    }
 
+    const budgetId = config.getDefaultBudget() || process.env.YNAB_BUDGET_ID;
     if (!budgetId) {
-      throw new YnabCliError(
-        'No budget specified. Use --budget flag, set default with "ynab budgets set-default", or set YNAB_BUDGET_ID environment variable',
-        400
-      );
+      throw new YnabCliError('No budget specified and no default budget is set.', 400, {
+        hint: 'Pass --budget <id-or-name>, run "ynab budgets set-default <id>" (IDs: "ynab budgets list"), or set YNAB_BUDGET_ID.',
+      });
     }
 
     return budgetId;
+  }
+
+  private async resolveBudgetName(name: string): Promise<string> {
+    const cached = this.budgetIdsByName.get(name);
+    if (cached) return cached;
+
+    const { budgets } = await this.getBudgets();
+    const exact = budgets.filter((b) => b.name === name);
+    const matches = exact.length > 0 ? exact : budgets.filter((b) => b.name.toLowerCase() === name.toLowerCase());
+    if (matches.length === 0) {
+      throw new YnabCliError(`No budget is named "${name}".`, 404, {
+        hint: 'Run "ynab budgets list" for budget names and IDs.',
+      });
+    }
+    if (matches.length > 1) {
+      throw new YnabCliError(
+        `${matches.length} budgets are named "${name}": ${matches.map((b) => b.id).join(', ')}. Pass the ID instead.`,
+        409
+      );
+    }
+    this.budgetIdsByName.set(name, matches[0].id);
+    return matches[0].id;
   }
 
   async getUser() {
@@ -97,11 +215,12 @@ export class YnabClient {
       return {
         authenticated: true,
         credentialPresent: true,
+        source: credential.source,
         user: response.data.user,
       } as const;
     } catch (error) {
       if (isUnauthorizedError(error)) {
-        return { authenticated: false, credentialPresent: true } as const;
+        return { authenticated: false, credentialPresent: true, source: credential.source } as const;
       }
       throw error;
     }
@@ -112,7 +231,7 @@ export class YnabClient {
     const response = await api.plans.getPlans(includeAccounts);
     return {
       budgets: response.data.plans,
-      server_knowledge: 0,
+      default_budget: response.data.default_plan ?? null,
     };
   }
 
@@ -144,9 +263,17 @@ export class YnabClient {
   }
 
   async getAccount(accountId: string, budgetId?: string) {
+    requireId(accountId, 'Account ID');
     const api = await this.getApi();
     const id = await this.getBudgetId(budgetId);
     const response = await api.accounts.getAccountById(id, accountId);
+    return response.data.account;
+  }
+
+  async createAccount(data: ynab.PostAccountWrapper, budgetId?: string) {
+    const api = await this.getApi();
+    const id = await this.getBudgetId(budgetId);
+    const response = await api.accounts.createAccount(id, data);
     return response.data.account;
   }
 
@@ -161,9 +288,19 @@ export class YnabClient {
   }
 
   async getCategory(categoryId: string, budgetId?: string) {
+    requireId(categoryId, 'Category ID');
     const api = await this.getApi();
     const id = await this.getBudgetId(budgetId);
     const response = await api.categories.getCategoryById(id, categoryId);
+    return response.data.category;
+  }
+
+  /** A category as it stood in one budget month (budgeted, activity, balance for that month). */
+  async getMonthCategory(month: string, categoryId: string, budgetId?: string) {
+    requireId(categoryId, 'Category ID');
+    const api = await this.getApi();
+    const id = await this.getBudgetId(budgetId);
+    const response = await api.categories.getMonthCategoryById(id, month, categoryId);
     return response.data.category;
   }
 
@@ -173,6 +310,7 @@ export class YnabClient {
     data: ynab.PatchMonthCategoryWrapper,
     budgetId?: string
   ) {
+    requireId(categoryId, 'Category ID');
     const api = await this.getApi();
     const id = await this.getBudgetId(budgetId);
     const response = await api.categories.updateMonthCategory(id, month, categoryId, data);
@@ -193,7 +331,16 @@ export class YnabClient {
     return response.data.category_group;
   }
 
+  async updateCategoryGroup(categoryGroupId: string, data: ynab.PatchCategoryGroupWrapper, budgetId?: string) {
+    requireId(categoryGroupId, 'Category group ID');
+    const api = await this.getApi();
+    const id = await this.getBudgetId(budgetId);
+    const response = await api.categories.updateCategoryGroup(id, categoryGroupId, data);
+    return response.data.category_group;
+  }
+
   async updateCategory(categoryId: string, data: ynab.PatchCategoryWrapper, budgetId?: string) {
+    requireId(categoryId, 'Category ID');
     const api = await this.getApi();
     const id = await this.getBudgetId(budgetId);
     const response = await api.categories.updateCategory(id, categoryId, data);
@@ -211,6 +358,7 @@ export class YnabClient {
   }
 
   async getPayee(payeeId: string, budgetId?: string) {
+    requireId(payeeId, 'Payee ID');
     const api = await this.getApi();
     const id = await this.getBudgetId(budgetId);
     const response = await api.payees.getPayeeById(id, payeeId);
@@ -218,17 +366,75 @@ export class YnabClient {
   }
 
   async updatePayee(payeeId: string, data: ynab.PatchPayeeWrapper, budgetId?: string) {
+    requireId(payeeId, 'Payee ID');
     const api = await this.getApi();
     const id = await this.getBudgetId(budgetId);
     const response = await api.payees.updatePayee(id, payeeId, data);
     return response.data.payee;
   }
 
+  async createPayee(data: ynab.PostPayeeWrapper, budgetId?: string) {
+    const api = await this.getApi();
+    const id = await this.getBudgetId(budgetId);
+    const response = await api.payees.createPayee(id, data);
+    return response.data.payee;
+  }
+
+  /** Delete a payee. Its transactions move to replacementPayeeId, or lose their payee without one. */
+  async deletePayee(payeeId: string, replacementPayeeId?: string, budgetId?: string) {
+    requireId(payeeId, 'Payee ID');
+    const api = await this.getApi();
+    const id = await this.getBudgetId(budgetId);
+    const response = await api.payees.deletePayee(id, payeeId, replacementPayeeId);
+    return response.data.payee;
+  }
+
+  async getPayeeLocations(budgetId?: string) {
+    const api = await this.getApi();
+    const id = await this.getBudgetId(budgetId);
+    const response = await api.payeeLocations.getPayeeLocations(id);
+    return response.data.payee_locations;
+  }
+
+  async getPayeeLocation(payeeLocationId: string, budgetId?: string) {
+    requireId(payeeLocationId, 'Payee location ID');
+    const api = await this.getApi();
+    const id = await this.getBudgetId(budgetId);
+    const response = await api.payeeLocations.getPayeeLocationById(id, payeeLocationId);
+    return response.data.payee_location;
+  }
+
   async getPayeeLocationsByPayee(payeeId: string, budgetId?: string) {
+    requireId(payeeId, 'Payee ID');
     const api = await this.getApi();
     const id = await this.getBudgetId(budgetId);
     const response = await api.payeeLocations.getPayeeLocationsByPayee(id, payeeId);
     return response.data.payee_locations;
+  }
+
+  /** Money moved between categories; for one month when `month` is given. */
+  async getMoneyMovements(month?: string, budgetId?: string) {
+    const api = await this.getApi();
+    const id = await this.getBudgetId(budgetId);
+    const response = month
+      ? await api.money_movements.getMoneyMovementsByMonth(id, month)
+      : await api.money_movements.getMoneyMovements(id);
+    return {
+      money_movements: response.data.money_movements,
+      server_knowledge: response.data.server_knowledge,
+    };
+  }
+
+  async getMoneyMovementGroups(month?: string, budgetId?: string) {
+    const api = await this.getApi();
+    const id = await this.getBudgetId(budgetId);
+    const response = month
+      ? await api.money_movements.getMoneyMovementGroupsByMonth(id, month)
+      : await api.money_movements.getMoneyMovementGroups(id);
+    return {
+      money_movement_groups: response.data.money_movement_groups,
+      server_knowledge: response.data.server_knowledge,
+    };
   }
 
   async getBudgetMonths(budgetId?: string, lastKnowledgeOfServer?: number) {
@@ -248,19 +454,14 @@ export class YnabClient {
     return response.data.month;
   }
 
-  async getTransactions(params: {
-    budgetId?: string;
-    sinceDate?: string;
-    type?: string;
-    lastKnowledgeOfServer?: number;
-  }) {
+  async getTransactions(params: TransactionListParams = {}) {
     const type = parseTypeFilter(params.type);
     const api = await this.getApi();
     const id = await this.getBudgetId(params.budgetId);
     const response = await api.transactions.getTransactions(
       id,
       params.sinceDate,
-      undefined, // untilDate (added in ynab SDK 5)
+      params.untilDate, // added in ynab SDK 5, between sinceDate and type
       type,
       params.lastKnowledgeOfServer
     );
@@ -272,13 +473,9 @@ export class YnabClient {
 
   async getTransactionsByAccount(
     accountId: string,
-    params: {
-      budgetId?: string;
-      sinceDate?: string;
-      type?: string;
-      lastKnowledgeOfServer?: number;
-    }
+    params: TransactionListParams
   ) {
+    requireId(accountId, 'Account ID');
     const type = parseTypeFilter(params.type);
     const api = await this.getApi();
     const id = await this.getBudgetId(params.budgetId);
@@ -286,7 +483,7 @@ export class YnabClient {
       id,
       accountId,
       params.sinceDate,
-      undefined, // untilDate (added in ynab SDK 5)
+      params.untilDate, // added in ynab SDK 5, between sinceDate and type
       type,
       params.lastKnowledgeOfServer
     );
@@ -298,13 +495,9 @@ export class YnabClient {
 
   async getTransactionsByCategory(
     categoryId: string,
-    params: {
-      budgetId?: string;
-      sinceDate?: string;
-      type?: string;
-      lastKnowledgeOfServer?: number;
-    }
+    params: TransactionListParams
   ) {
+    requireId(categoryId, 'Category ID');
     const type = parseTypeFilter(params.type);
     const api = await this.getApi();
     const id = await this.getBudgetId(params.budgetId);
@@ -312,7 +505,7 @@ export class YnabClient {
       id,
       categoryId,
       params.sinceDate,
-      undefined, // untilDate (added in ynab SDK 5)
+      params.untilDate, // added in ynab SDK 5, between sinceDate and type
       type,
       params.lastKnowledgeOfServer
     );
@@ -324,13 +517,9 @@ export class YnabClient {
 
   async getTransactionsByPayee(
     payeeId: string,
-    params: {
-      budgetId?: string;
-      sinceDate?: string;
-      type?: string;
-      lastKnowledgeOfServer?: number;
-    }
+    params: TransactionListParams
   ) {
+    requireId(payeeId, 'Payee ID');
     const type = parseTypeFilter(params.type);
     const api = await this.getApi();
     const id = await this.getBudgetId(params.budgetId);
@@ -338,7 +527,25 @@ export class YnabClient {
       id,
       payeeId,
       params.sinceDate,
-      undefined, // untilDate (added in ynab SDK 5)
+      params.untilDate, // added in ynab SDK 5, between sinceDate and type
+      type,
+      params.lastKnowledgeOfServer
+    );
+    return {
+      transactions: response.data.transactions,
+      server_knowledge: response.data.server_knowledge,
+    };
+  }
+
+  async getTransactionsByMonth(month: string, params: TransactionListParams = {}) {
+    const type = parseTypeFilter(params.type);
+    const api = await this.getApi();
+    const id = await this.getBudgetId(params.budgetId);
+    const response = await api.transactions.getTransactionsByMonth(
+      id,
+      month,
+      params.sinceDate,
+      params.untilDate,
       type,
       params.lastKnowledgeOfServer
     );
@@ -349,6 +556,7 @@ export class YnabClient {
   }
 
   async getTransaction(transactionId: string, budgetId?: string) {
+    requireId(transactionId, 'Transaction ID');
     const api = await this.getApi();
     const id = await this.getBudgetId(budgetId);
     const response = await api.transactions.getTransactionById(id, transactionId);
@@ -379,6 +587,7 @@ export class YnabClient {
     transactionData: ynab.PutTransactionWrapper,
     budgetId?: string
   ) {
+    requireId(transactionId, 'Transaction ID');
     const api = await this.getApi();
     const id = await this.getBudgetId(budgetId);
     const response = await api.transactions.updateTransaction(id, transactionId, transactionData);
@@ -400,6 +609,7 @@ export class YnabClient {
   }
 
   async deleteTransaction(transactionId: string, budgetId?: string) {
+    requireId(transactionId, 'Transaction ID');
     const api = await this.getApi();
     const id = await this.getBudgetId(budgetId);
     const response = await api.transactions.deleteTransaction(id, transactionId);
@@ -427,6 +637,7 @@ export class YnabClient {
   }
 
   async getScheduledTransaction(scheduledTransactionId: string, budgetId?: string) {
+    requireId(scheduledTransactionId, 'Scheduled transaction ID');
     const api = await this.getApi();
     const id = await this.getBudgetId(budgetId);
     const response = await api.scheduledTransactions.getScheduledTransactionById(
@@ -437,6 +648,7 @@ export class YnabClient {
   }
 
   async deleteScheduledTransaction(scheduledTransactionId: string, budgetId?: string) {
+    requireId(scheduledTransactionId, 'Scheduled transaction ID');
     const api = await this.getApi();
     const id = await this.getBudgetId(budgetId);
     const response = await api.scheduledTransactions.deleteScheduledTransaction(
@@ -458,6 +670,7 @@ export class YnabClient {
     data: ynab.PutScheduledTransactionWrapper,
     budgetId?: string
   ) {
+    requireId(scheduledTransactionId, 'Scheduled transaction ID');
     const api = await this.getApi();
     const id = await this.getBudgetId(budgetId);
     const response = await api.scheduledTransactions.updateScheduledTransaction(
@@ -468,41 +681,53 @@ export class YnabClient {
     return response.data.scheduled_transaction;
   }
 
+  /**
+   * Send a request straight to the YNAB API. Nothing is converted: amounts go in and come
+   * back in milliunits. `{plan_id}` (or `{budget_id}`) in the path is replaced with the budget ID.
+   */
   async rawApiCall(method: string, path: string, data?: unknown, budgetId?: string) {
-    const { credential } = await this.resolveApi();
-
-    let fullPath = path;
-    if (path.includes('{budget_id}') || path.includes('{plan_id}')) {
-      const id = await this.getBudgetId(budgetId);
-      fullPath = path.replaceAll('{budget_id}', id).replaceAll('{plan_id}', id);
-    }
-
-    const url = `https://api.ynab.com/v1${fullPath}`;
-    const headers = {
-      Authorization: `Bearer ${credential.token}`,
-      'Content-Type': 'application/json',
-    };
-
     const httpMethod = method.toUpperCase();
-    const hasBody = ['POST', 'PUT', 'PATCH'].includes(httpMethod);
-
-    if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(httpMethod)) {
-      throw new YnabCliError(`Unsupported HTTP method: ${method}`, 400);
+    if (!HTTP_METHODS.includes(httpMethod)) {
+      throw new YnabCliError(`Unsupported HTTP method "${method}". Use one of: ${HTTP_METHODS.join(', ')}.`, 400);
     }
 
-    const response = await fetch(url, {
+    const { credential } = await this.resolveApi();
+    const fullPath = await this.resolveApiPath(path, budgetId);
+    const hasBody = ['POST', 'PUT', 'PATCH'].includes(httpMethod) && data !== undefined;
+
+    const response = await ynabFetch(`${apiBaseUrl()}${fullPath}`, {
       method: httpMethod,
-      headers,
-      ...(hasBody && { body: JSON.stringify(data) }),
+      headers: {
+        Authorization: `Bearer ${credential.token}`,
+        Accept: 'application/json',
+        ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(hasBody ? { body: JSON.stringify(data) } : {}),
     });
 
-    if (!response.ok) {
-      const errorData = (await response.json()) as Record<string, unknown>;
-      throw { error: sanitizeApiError(errorData.error || errorData) };
+    const text = await response.text();
+    if (text === '') return null;
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      throw new YnabCliError(`YNAB answered with something that is not JSON (HTTP ${response.status}).`, 502, {
+        name: 'api_error',
+      });
     }
+  }
 
-    return await response.json();
+  /** Normalize a raw API path: leading slash, and the budget placeholder filled in. */
+  async resolveApiPath(path: string, budgetId?: string): Promise<string> {
+    let fullPath = path.startsWith('/') ? path : `/${path}`;
+    if (fullPath.startsWith('/v1/')) fullPath = fullPath.slice(3);
+    if (fullPath.includes('{budget_id}') || fullPath.includes('{plan_id}')) {
+      const id = await this.getBudgetId(budgetId);
+      fullPath = fullPath.replaceAll('{budget_id}', id).replaceAll('{plan_id}', id);
+    }
+    return fullPath;
   }
 }
+
+export const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
 
 export const client = new YnabClient();

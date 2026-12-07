@@ -33,6 +33,7 @@ describe('YnabClient authentication status', () => {
     expect(status).toEqual({
       authenticated: true,
       credentialPresent: true,
+      source: 'keychain',
       user: { id: 'user-id' },
     });
     expect(mockApiConstructor).toHaveBeenCalledWith(validToken);
@@ -55,7 +56,7 @@ describe('YnabClient authentication status', () => {
 
     const status = await new YnabClient().checkAuthentication();
 
-    expect(status).toEqual({ authenticated: false, credentialPresent: true });
+    expect(status).toEqual({ authenticated: false, credentialPresent: true, source: 'environment' });
   });
 
   it('propagates network failures', async () => {
@@ -123,8 +124,10 @@ describe('YnabClient transaction list arguments', () => {
     getTransactionsByAccount: vi.fn().mockResolvedValue(data),
     getTransactionsByCategory: vi.fn().mockResolvedValue(data),
     getTransactionsByPayee: vi.fn().mockResolvedValue(data),
+    getTransactionsByMonth: vi.fn().mockResolvedValue(data),
   };
-  const params = { budgetId: 'plan', sinceDate: '2026-01-01', type: 'unapproved', lastKnowledgeOfServer: 7 };
+  const plan = '00000000-0000-4000-8000-00000000b001';
+  const params = { budgetId: plan, sinceDate: '2026-01-01', type: 'unapproved', lastKnowledgeOfServer: 7 };
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -141,9 +144,54 @@ describe('YnabClient transaction list arguments', () => {
     await client.getTransactionsByCategory('cat', params);
     await client.getTransactionsByPayee('payee', params);
 
-    expect(transactions.getTransactions).toHaveBeenCalledWith('plan', '2026-01-01', undefined, 'unapproved', 7);
-    expect(transactions.getTransactionsByAccount).toHaveBeenCalledWith('plan', 'acct', '2026-01-01', undefined, 'unapproved', 7);
-    expect(transactions.getTransactionsByCategory).toHaveBeenCalledWith('plan', 'cat', '2026-01-01', undefined, 'unapproved', 7);
-    expect(transactions.getTransactionsByPayee).toHaveBeenCalledWith('plan', 'payee', '2026-01-01', undefined, 'unapproved', 7);
+    expect(transactions.getTransactions).toHaveBeenCalledWith(plan, '2026-01-01', undefined, 'unapproved', 7);
+    expect(transactions.getTransactionsByAccount).toHaveBeenCalledWith(plan, 'acct', '2026-01-01', undefined, 'unapproved', 7);
+    expect(transactions.getTransactionsByCategory).toHaveBeenCalledWith(plan, 'cat', '2026-01-01', undefined, 'unapproved', 7);
+    expect(transactions.getTransactionsByPayee).toHaveBeenCalledWith(plan, 'payee', '2026-01-01', undefined, 'unapproved', 7);
+  });
+
+  it('passes untilDate to the API in its own position', async () => {
+    const client = new YnabClient();
+    const withUntil = { ...params, untilDate: '2026-01-31' };
+    await client.getTransactions(withUntil);
+    await client.getTransactionsByMonth('2026-01-01', withUntil);
+
+    expect(transactions.getTransactions).toHaveBeenCalledWith(plan, '2026-01-01', '2026-01-31', 'unapproved', 7);
+    expect(transactions.getTransactionsByMonth).toHaveBeenCalledWith(plan, '2026-01-01', '2026-01-01', '2026-01-31', 'unapproved', 7);
+  });
+});
+
+describe('YnabClient budget selection', () => {
+  const plan = '00000000-0000-4000-8000-00000000b001';
+  const getPlans = vi.fn();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockResolveCredential.mockResolvedValue({ token: 'token', source: 'keychain' });
+    getPlans.mockResolvedValue({ data: { plans: [{ id: plan, name: 'Household' }, { id: 'other', name: 'Business' }] } });
+    mockApiConstructor.mockImplementation(function () {
+      return { plans: { getPlans } };
+    });
+  });
+
+  it('uses an ID or last-used as given, without a request', async () => {
+    const client = new YnabClient();
+    expect(await client.getBudgetId(plan)).toBe(plan);
+    expect(await client.getBudgetId('last-used')).toBe('last-used');
+    expect(getPlans).not.toHaveBeenCalled();
+  });
+
+  it('looks a budget name up once, ignoring case', async () => {
+    const client = new YnabClient();
+    expect(await client.getBudgetId('household')).toBe(plan);
+    expect(await client.getBudgetId('household')).toBe(plan);
+    expect(getPlans).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails with not-found and a pointer to the list for an unknown name', async () => {
+    await expect(new YnabClient().getBudgetId('Nope')).rejects.toMatchObject({
+      statusCode: 404,
+      hint: expect.stringContaining('ynab budgets list'),
+    });
   });
 });

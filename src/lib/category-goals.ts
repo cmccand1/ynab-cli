@@ -1,42 +1,35 @@
 import type * as ynab from 'ynab';
-import { client } from './api-client.js';
-import { YnabCliError } from './errors.js';
 import { parseDate } from './dates.js';
-import { amountToMilliunits } from './utils.js';
+import { YnabCliError } from './errors.js';
+import { toMilliunits } from './operations/write-fields.js';
+import { milliunitsToAmount } from './utils.js';
 
-// What YNAB's category PATCH can do with goals (API v1.95): create or replace a
-// "Needed for Spending" (NEED) target that repeats monthly, weekly or yearly, set its
-// amount, next due date and whole-amount mode, or remove it. It cannot set other goal
-// types, "every N months" cadences, a weekly due weekday, or hide a category.
+// What YNAB's category PATCH can do with goals: create or replace a "Needed for Spending"
+// (NEED) target that repeats monthly, weekly or yearly, set its amount, next due date and
+// set-aside/refill mode, or remove it. It cannot set other goal types, "every N months"
+// cadences, a weekly due weekday, or hide a category.
 
 export const GOAL_FREQUENCIES = ['monthly', 'weekly', 'yearly'] as const;
 export type GoalFrequency = (typeof GOAL_FREQUENCIES)[number];
+
+/** set-aside is goal_needs_whole_amount true ("Set aside another"); refill is false ("Refill up to"). */
 export const GOAL_MODES = ['set-aside', 'refill'] as const;
 export type GoalMode = (typeof GOAL_MODES)[number];
 
 // goal_cadence values YNAB returns for each goal_frequency it accepts
 const CADENCE: Record<GoalFrequency, number> = { monthly: 1, weekly: 2, yearly: 13 };
 
-export function hideUnsupported(verb: 'hide' | 'unhide'): string {
-  const Verb = verb === 'hide' ? 'Hide' : 'Unhide';
-  return (
-    `${Verb.replace(/e$/, '')}ing categories is not supported by the YNAB API (the category PATCH has no 'hidden' field). ` +
-    `${Verb} it in the YNAB app: open the category and choose ${Verb}.`
-  );
-}
-
-export interface CategoryUpdateOptions {
-  name?: string;
-  note?: string;
-  categoryGroupId?: string;
+/** The goal inputs of a category update, named as the CLI flags. */
+export interface GoalOptions {
+  /** Currency units, greater than 0 */
   goalTarget?: number;
   goalFrequency?: GoalFrequency;
   /** YYYY-MM-DD, or '' to remove the date */
   goalTargetDate?: string;
+  /** NEED goals: set-aside asks for the full target every period, refill tops the balance up to it */
   goalMode?: GoalMode;
   clearGoal?: boolean;
   replaceGoal?: boolean;
-  dryRun?: boolean;
 }
 
 type CurrentCategory = Pick<
@@ -52,11 +45,14 @@ type CurrentCategory = Pick<
   | 'internal'
 >;
 
-type GoalPatch = NonNullable<ynab.PatchCategoryWrapper['category']>;
+export type CategoryPatch = NonNullable<ynab.PatchCategoryWrapper['category']>;
 
-const EXAMPLE = 'ynab categories update <id> --goal-target 15.99 --goal-frequency monthly --goal-target-date 2026-12-13';
+const EXAMPLE =
+  'ynab categories update <category> --goal-target 15.99 --goal-frequency monthly --goal-target-date 2026-12-13';
+const CLEAR_EXAMPLE = 'ynab categories update <category> --clear-goal';
 
-export function hasGoalOptions(o: CategoryUpdateOptions): boolean {
+/** True when the update asks for a goal change (so the current goal has to be read first). */
+export function hasGoalOptions(o: GoalOptions): boolean {
   return (
     o.goalTarget !== undefined ||
     o.goalFrequency !== undefined ||
@@ -64,6 +60,64 @@ export function hasGoalOptions(o: CategoryUpdateOptions): boolean {
     o.goalMode !== undefined ||
     o.clearGoal === true
   );
+}
+
+/** The date to send: undefined when not passed, null for "" (remove it), else YYYY-MM-DD. */
+function parseGoalDate(value: string | undefined): string | null | undefined {
+  if (value === undefined) return undefined;
+  return value.trim() === '' ? null : parseDate(value);
+}
+
+const weeklyDateError = () =>
+  new YnabCliError('A weekly goal cannot take a goal target date: the API has no way to set the weekday.', 400, {
+    hint: 'Leave the date out, then set the weekday in the YNAB app.',
+  });
+
+/**
+ * Check the goal inputs that can be judged without knowing the category. Call this before
+ * the first request; buildGoalPatch repeats it and adds the checks against the current goal.
+ */
+export function checkGoalInput(o: GoalOptions): void {
+  if (o.clearGoal) {
+    const others =
+      o.goalTarget !== undefined ||
+      o.goalFrequency !== undefined ||
+      o.goalTargetDate !== undefined ||
+      o.goalMode !== undefined ||
+      o.replaceGoal === true;
+    if (others) {
+      throw new YnabCliError('Clearing the goal cannot be combined with any other goal change.', 400, {
+        hint: `To remove the goal, pass nothing else about the goal: ${CLEAR_EXAMPLE}`,
+      });
+    }
+    return;
+  }
+
+  if (o.goalTarget !== undefined) {
+    if (!(typeof o.goalTarget === 'number' && o.goalTarget > 0)) {
+      throw new YnabCliError(`Goal target must be a number greater than 0 (got ${o.goalTarget}).`, 400, {
+        hint: `To remove the goal instead: ${CLEAR_EXAMPLE}`,
+      });
+    }
+    toMilliunits(o.goalTarget, 'Goal target');
+  }
+  if (o.goalFrequency !== undefined && !GOAL_FREQUENCIES.includes(o.goalFrequency)) {
+    throw new YnabCliError(
+      `Invalid goal frequency "${o.goalFrequency}". Use one of: ${GOAL_FREQUENCIES.join(', ')}.`,
+      400
+    );
+  }
+  if (o.goalMode !== undefined && !GOAL_MODES.includes(o.goalMode)) {
+    throw new YnabCliError(`Invalid goal mode "${o.goalMode}". Use one of: ${GOAL_MODES.join(', ')}.`, 400);
+  }
+
+  const date = parseGoalDate(o.goalTargetDate);
+  if (o.goalFrequency === 'yearly' && !date) {
+    throw new YnabCliError('A yearly goal needs a goal target date (the date it is next due).', 400, {
+      hint: 'Example: ynab categories update <category> --goal-frequency yearly --goal-target-date 2027-03-01',
+    });
+  }
+  if (o.goalFrequency === 'weekly' && date) throw weeklyDateError();
 }
 
 function isMultiPeriod(c: CurrentCategory): boolean {
@@ -74,11 +128,21 @@ function isMultiPeriod(c: CurrentCategory): boolean {
   return (cadence === 1 || cadence === 2 || cadence === 13) && every > 1;
 }
 
+/** "every 6 months": a cadence YNAB reports but its PATCH cannot set. */
+function describeCadence(c: CurrentCategory): string {
+  const cadence = c.goal_cadence ?? 0;
+  if (cadence >= 3 && cadence <= 12) return `every ${cadence - 1} months`;
+  if (cadence === 14) return 'every 2 years';
+  const unit = cadence === 2 ? 'weeks' : cadence === 13 ? 'years' : 'months';
+  return `every ${c.goal_cadence_frequency ?? 1} ${unit}`;
+}
+
 function isCardOrLoan(c: CurrentCategory): boolean {
   return c.internal || c.goal_type === 'DEBT' || c.category_group_name === 'Credit Card Payments';
 }
 
-function describeGoal(c: CurrentCategory) {
+/** The goal as it stands, for the dry run. goal_target is in milliunits, like every result. */
+export function describeGoal(c: CurrentCategory) {
   return {
     goal_type: c.goal_type ?? null,
     goal_target: c.goal_target ?? null,
@@ -90,51 +154,47 @@ function describeGoal(c: CurrentCategory) {
 }
 
 /**
- * Validate goal flags against the category's current goal and build the PATCH fields.
+ * Validate goal inputs against the category's current goal and build the PATCH fields.
  * Throws before any write when YNAB cannot do what was asked.
  */
-export function buildGoalPatch(current: CurrentCategory, o: CategoryUpdateOptions): GoalPatch {
+export function buildGoalPatch(current: CurrentCategory, o: GoalOptions): CategoryPatch {
+  checkGoalInput(o);
   const hasGoal = current.goal_type != null;
-  const patch: GoalPatch = {};
+  const patch: CategoryPatch = {};
 
   if (o.clearGoal) {
-    if (o.goalTarget !== undefined || o.goalFrequency || o.goalTargetDate !== undefined || o.goalMode) {
-      throw new YnabCliError('--clear-goal cannot be combined with other goal flags', 400);
-    }
     if (hasGoal) patch.goal_target = null;
     return patch;
-  }
-
-  if (o.goalTarget !== undefined && o.goalTarget <= 0) {
-    throw new YnabCliError(
-      `--goal-target must be greater than 0 (got ${o.goalTarget}). To remove a goal use: ynab categories update <id> --clear-goal`,
-      400
-    );
   }
 
   const shapesGoal = o.goalFrequency !== undefined || o.goalTargetDate !== undefined || o.goalMode !== undefined;
   if (shapesGoal && isCardOrLoan(current)) {
     throw new YnabCliError(
-      'Goal frequency, date and mode cannot be set on credit card payment, loan or internal categories through the API. ' +
-        'Change them in the YNAB app; --goal-target and --clear-goal still work.',
-      400
+      'The goal frequency, target date and mode of credit card payment, loan and internal categories ' +
+        'cannot be changed through the API.',
+      400,
+      { hint: 'Change them in the YNAB app. Setting the goal target and clearing the goal still work here.' }
     );
   }
 
   if (o.goalFrequency && isMultiPeriod(current) && !o.replaceGoal) {
     throw new YnabCliError(
-      `This category's goal repeats every ${current.goal_cadence_frequency ?? ''} periods (cadence ${current.goal_cadence}), ` +
-        'which the API cannot recreate. --goal-frequency would replace it with a plain ' +
-        `${o.goalFrequency} goal. Add --replace-goal to do that anyway.`,
-      409
+      `This category's goal repeats ${describeCadence(current)}, which the API cannot recreate: ` +
+        `setting a goal frequency would replace it with a plain ${o.goalFrequency} goal.`,
+      409,
+      { hint: 'Add --replace-goal to replace it anyway. Changing only the goal target keeps the cadence.' }
     );
   }
 
   // goal_frequency requires goal_target in the same request; reuse the current amount
-  let target = o.goalTarget !== undefined ? amountToMilliunits(o.goalTarget) : undefined;
+  let target = o.goalTarget !== undefined ? toMilliunits(o.goalTarget, 'Goal target') : undefined;
   if (o.goalFrequency && target === undefined) {
     if (!hasGoal || !current.goal_target) {
-      throw new YnabCliError(`--goal-frequency needs a target amount; this category has no goal. Example:\n  ${EXAMPLE}`, 400);
+      throw new YnabCliError(
+        'A goal frequency needs a goal target, and this category has no goal to take one from.',
+        400,
+        { hint: `Pass a goal target as well. Example: ${EXAMPLE}` }
+      );
     }
     target = current.goal_target;
   }
@@ -143,41 +203,27 @@ export function buildGoalPatch(current: CurrentCategory, o: CategoryUpdateOption
   const willBeWeekly = frequency ? frequency === 'weekly' : current.goal_cadence === 2;
   const willBeYearly = frequency ? frequency === 'yearly' : current.goal_cadence === 13;
 
-  let date: string | null | undefined;
-  if (o.goalTargetDate !== undefined) {
-    if (o.goalTargetDate.trim() === '') {
-      if (willBeYearly) {
-        throw new YnabCliError('A yearly goal needs a target date, so it cannot be removed', 400);
-      }
-      date = null;
-    } else {
-      date = parseDate(o.goalTargetDate);
-    }
-    if (date && willBeWeekly) {
-      throw new YnabCliError(
-        'Weekly goals cannot take a target date (the API has no way to set the weekday). Set the weekday in the YNAB app.',
-        400
-      );
-    }
-    if (!hasGoal && target === undefined) {
-      throw new YnabCliError(`--goal-target-date needs a goal. Add --goal-target to create one. Example:\n  ${EXAMPLE}`, 400);
-    }
+  const date = parseGoalDate(o.goalTargetDate);
+  if (date === null && willBeYearly) {
+    throw new YnabCliError('A yearly goal needs its target date, so the date cannot be removed.', 400, {
+      hint: 'Pass a new date, or change the goal frequency to monthly or weekly.',
+    });
+  }
+  if (date && willBeWeekly) throw weeklyDateError();
+  if (date !== undefined && !hasGoal && target === undefined) {
+    throw new YnabCliError('A goal target date needs a goal, and this category has none.', 400, {
+      hint: `Pass a goal target to create one. Example: ${EXAMPLE}`,
+    });
   }
 
-  if (frequency === 'yearly' && !date) {
-    throw new YnabCliError(
-      '--goal-frequency yearly needs --goal-target-date (the next due date). Example:\n' +
-        '  ynab categories update <id> --goal-frequency yearly --goal-target-date 2027-03-01',
-      400
-    );
-  }
-
-  if (o.goalMode) {
+  if (o.goalMode !== undefined) {
     const willBeNeed = frequency !== undefined || (!hasGoal && target !== undefined) || current.goal_type === 'NEED';
     if (!willBeNeed) {
       throw new YnabCliError(
-        `--goal-mode only applies to "Needed for Spending" (NEED) goals; this goal is ${current.goal_type ?? 'missing'}`,
-        400
+        'The goal mode only applies to "Needed for Spending" (NEED) goals; ' +
+          (hasGoal ? `this category's goal is ${current.goal_type}.` : 'this category has no goal.'),
+        400,
+        { hint: `Set a goal frequency (with a goal target) to make it a NEED goal. Example: ${EXAMPLE}` }
       );
     }
     patch.goal_needs_whole_amount = o.goalMode === 'set-aside';
@@ -192,11 +238,14 @@ export function buildGoalPatch(current: CurrentCategory, o: CategoryUpdateOption
 /**
  * Compare what YNAB returned with what was sent. YNAB answers 200 even when it ignores
  * a field, so a mismatch here is the only signal that a goal change did not apply.
+ * Returns one line per field that differs, amounts in currency units.
  */
-export function verifyGoalApplied(sent: GoalPatch, result: CurrentCategory): string[] {
+export function verifyGoalApplied(sent: CategoryPatch, result: CurrentCategory): string[] {
   const problems: string[] = [];
+  const show = (field: string, value: unknown) =>
+    JSON.stringify(field === 'goal_target' && typeof value === 'number' ? milliunitsToAmount(value) : (value ?? null));
   const check = (field: string, want: unknown, got: unknown) => {
-    if (want !== got) problems.push(`${field}: sent ${JSON.stringify(want)}, got ${JSON.stringify(got ?? null)}`);
+    if (want !== got) problems.push(`${field}: sent ${show(field, want)}, got ${show(field, got)}`);
   };
 
   if ('goal_target' in sent) {
@@ -223,59 +272,4 @@ export function verifyGoalApplied(sent: GoalPatch, result: CurrentCategory): str
     check('goal_needs_whole_amount', sent.goal_needs_whole_amount, result.goal_needs_whole_amount);
   }
   return problems;
-}
-
-/**
- * Update a category, validating goal changes before writing and verifying them after.
- * Shared by `ynab categories update` and the MCP `update_category` tool.
- */
-export async function updateCategory(id: string, o: CategoryUpdateOptions, budgetId?: string) {
-  if (o.name !== undefined && o.name.trim() === '') {
-    throw new YnabCliError('Category name cannot be empty or whitespace', 400);
-  }
-
-  const fields: GoalPatch = {};
-  if (o.name !== undefined) fields.name = o.name.trim();
-  if (o.note !== undefined) fields.note = o.note.trim() || null;
-  if (o.categoryGroupId !== undefined) fields.category_group_id = o.categoryGroupId;
-
-  const goalFlags = hasGoalOptions(o);
-  if (Object.keys(fields).length === 0 && !goalFlags) {
-    throw new YnabCliError(
-      'Nothing to update. Pass --name, --note, --category-group-id, or a goal flag (--goal-target, ' +
-        '--goal-frequency, --goal-target-date, --goal-mode, --clear-goal). Example:\n  ' +
-        EXAMPLE,
-      400
-    );
-  }
-
-  const current = goalFlags ? await client.getCategory(id, budgetId) : undefined;
-  const goal = current ? buildGoalPatch(current, o) : {};
-  const body: GoalPatch = { ...fields, ...goal };
-
-  if (o.dryRun) {
-    const plan = await client.getBudgetId(budgetId);
-    return {
-      dry_run: true,
-      method: 'PATCH',
-      path: `/plans/${plan}/categories/${id}`,
-      body: { category: body },
-      ...(current ? { current_goal: describeGoal(current) } : {}),
-    };
-  }
-
-  if (Object.keys(body).length === 0) {
-    // --clear-goal on a category without a goal: nothing to do, safe to retry
-    return { ...current, changed: false };
-  }
-
-  const result = await client.updateCategory(id, { category: body }, budgetId);
-  const problems = verifyGoalApplied(goal, result);
-  if (problems.length > 0) {
-    throw new YnabCliError(
-      `YNAB returned 200 but did not apply the goal change (${problems.join('; ')}). Check the category in the YNAB app.`,
-      502
-    );
-  }
-  return result;
 }
