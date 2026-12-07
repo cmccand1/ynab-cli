@@ -25,8 +25,8 @@ export const TX_HELP = {
     'category, payee or flag color',
   delete: 'Delete one transaction. This cannot be undone',
   import:
-    'Ask YNAB to import transactions from linked accounts. YNAB has deprecated this request: linked ' +
-    'accounts now import on their own, so it is accepted but imports nothing and the result is always empty',
+    'Not supported by the YNAB API any more: always fails, because linked accounts import on their own ' +
+    'and there is nothing to trigger',
   split:
     'Split one transaction into lines (subtransactions), each with its own amount and category. The ' +
     'line amounts must add up to the transaction amount; a transaction that is already split can ' +
@@ -78,6 +78,11 @@ export const TX_HELP = {
     'at least two lines, each {"amount": -21.40, "category_id": "<category-id>", "memo": "..."}; ' +
     '"payee_id" and "payee_name" are also allowed. Amounts are in currency units and must add up to ' +
     'the transaction amount',
+  createSplits:
+    'split lines, which makes this a split transaction: at least two, each {"amount": -21.40, ' +
+    '"category_id": "<category-id>", "memo": "..."}; "payee_id" and "payee_name" are also allowed. ' +
+    'The amounts must add up to the transaction amount, and the transaction then has no category of ' +
+    'its own. YNAB does not split transactions on tracking accounts or transfers between budget accounts',
   force:
     'Replace a transaction that is already split: a copy with the new lines is created, then the ' +
     'original is deleted. The copy has a new ID and no import ID',
@@ -87,7 +92,8 @@ export const TX_HELP = {
     'null clears payee_id, category_id, memo or flag_color',
   batchCreateTransactions:
     'new transactions, each {"account_id": "<account-id>", "date": "2026-03-01", "amount": -21.40, ...}; ' +
-    'optional: payee_id, payee_name, category_id, memo, cleared, approved, flag_color, import_id',
+    'optional: payee_id, payee_name, category_id, memo, cleared, approved, flag_color, import_id, and ' +
+    'subtransactions (split lines as for a split, adding up to the amount, with no category_id on the item)',
   batchAllowLinkedImportId:
     "Allow import_id on bank-linked accounts. The feed's copies of those transactions will then be " +
     'added as duplicates instead of merging',

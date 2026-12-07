@@ -9,7 +9,7 @@ import { describeError } from './errors.js';
  */
 
 const realFetch = globalThis.fetch;
-let calls: number;
+let calls = 0;
 
 function respondWith(respond: () => Response): void {
   globalThis.fetch = (async () => {

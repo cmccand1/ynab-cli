@@ -2,12 +2,12 @@ import type { NewTransaction, SaveSubTransaction, SaveTransactionWithIdOrImportI
 import { parseDate } from '../dates.js';
 import { YnabCliError } from '../errors.js';
 import { isId } from '../resolve.js';
-import { CLEARED_STATUSES, FLAG_COLORS } from '../utils.js';
+import { CLEARED_STATUSES, FLAG_COLORS, milliunitsToAmount } from '../utils.js';
 import { toMilliunits } from './write-fields.js';
 
 /**
- * Validation of the JSON taken by `transactions split`, `batch-update` and `batch-create`
- * (the --splits and --transactions options, and the MCP parameters of the same names).
+ * Validation of the JSON taken by `transactions create`, `split`, `batch-update` and
+ * `batch-create` (the --splits and --transactions options, and the MCP parameters of the same names).
  *
  * Items use YNAB's field names and IDs. Amounts come in as currency units and leave as
  * milliunits. Nothing is coerced and nothing is dropped: a wrong type, a bad value or an
@@ -176,18 +176,31 @@ function requireFields(fields: Record<string, unknown>, where: string, required:
   }
 }
 
-/** The lines of a split: at least two, each with an amount. */
-export function validateSplits(data: unknown): SaveSubTransaction[] {
-  const items = asItems(data, 'splits', '[{"amount": -30, "category_id": "<category-id>"}, {"amount": -12.50}]');
+/** The lines of a split: at least two, each with an amount. `name` is how errors refer to the array. */
+export function validateSplits(data: unknown, name = 'splits'): SaveSubTransaction[] {
+  const items = asItems(data, name, '[{"amount": -30, "category_id": "<category-id>"}, {"amount": -12.50}]');
   if (items.length < 2) {
-    invalid(`A split needs at least two lines (got ${items.length}).`, `Example: ${SPLIT_EXAMPLE}`);
+    invalid(`A split needs at least two lines (got ${items.length} in ${name}).`, `Example: ${SPLIT_EXAMPLE}`);
   }
   return items.map((item, index) => {
-    const where = `splits[${index}]`;
+    const where = `${name}[${index}]`;
     const fields = readFields(item, where, SPLIT_FIELDS);
     requireFields(fields, where, ['amount']);
     return fields as unknown as SaveSubTransaction;
   });
+}
+
+/** The lines of a split must add up to the transaction amount (all in milliunits). */
+export function checkSplitTotal(lines: SaveSubTransaction[], amount: number, what: string): void {
+  const total = lines.reduce((sum, line) => sum + line.amount, 0);
+  if (total === amount) return;
+  const wanted = milliunitsToAmount(amount);
+  invalid(
+    `The split lines add up to ${milliunitsToAmount(total)}, but ${what} is ${wanted}.`,
+    total === -amount
+      ? `The signs are reversed: the lines must add up to ${wanted} (outflows are negative).`
+      : `Change the line amounts so they add up to ${wanted} (outflows are negative).`
+  );
 }
 
 const NO_SPLITS_IN_BATCH = `Splits are made one transaction at a time: ${SPLIT_EXAMPLE}`;
@@ -226,7 +239,7 @@ export function validateBatchUpdates(data: unknown): SaveTransactionWithIdOrImpo
   });
 }
 
-/** Batch creates: each needs account_id, date and amount. */
+/** Batch creates: each needs account_id, date and amount; `subtransactions` makes it a split. */
 export function validateBatchCreates(data: unknown): NewTransaction[] {
   const example = '[{"account_id": "<account-id>", "date": "2026-03-01", "amount": -21.40, "payee_name": "Corner Cafe"}]';
   const items = asItems(data, 'transactions', example);
@@ -234,14 +247,23 @@ export function validateBatchCreates(data: unknown): NewTransaction[] {
 
   return items.map((item, index) => {
     const where = `transactions[${index}]`;
-    const given = Object.fromEntries(
+    const { subtransactions: lines, ...given } = Object.fromEntries(
       Object.entries(item).filter(([key, value]) => !(key === 'import_id' && value === null))
     );
     const fields = readFields(given, where, CREATE_FIELDS, {
-      subtransactions: `Create the transaction first, then split it. ${NO_SPLITS_IN_BATCH}`,
       id: 'YNAB assigns the ID of a new transaction. To change existing transactions use "ynab transactions batch-update".',
     });
     requireFields(fields, where, ['account_id', 'date', 'amount']);
-    return fields as NewTransaction;
+    if (lines === undefined) return fields as NewTransaction;
+
+    const subtransactions = validateSplits(lines, `${where}.subtransactions`);
+    if (fields.category_id !== undefined && fields.category_id !== null) {
+      invalid(
+        `${where} has a category_id and subtransactions: a split transaction has no category of its own.`,
+        'Leave out category_id (or set it to null) and put a category_id on each subtransaction.'
+      );
+    }
+    checkSplitTotal(subtransactions, fields.amount as number, `the amount of ${where}`);
+    return { ...fields, category_id: null, subtransactions } as NewTransaction;
   });
 }

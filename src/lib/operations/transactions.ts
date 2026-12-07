@@ -16,10 +16,9 @@ import { shapeItem, validateListOptions } from '../list.js';
 import {
   CLEARED_STATUSES,
   findTransferCandidates,
-  milliunitsToAmount,
   summarizeTransactions as buildSummary,
 } from '../utils.js';
-import { validateBatchCreates, validateBatchUpdates, validateSplits } from './transaction-json.js';
+import { checkSplitTotal, validateBatchCreates, validateBatchUpdates, validateSplits } from './transaction-json.js';
 import {
   fetchTransactions,
   listTransactions,
@@ -94,6 +93,8 @@ export interface TransactionCreateOptions extends TransactionWriteInput {
   amount: number;
   importId?: string;
   allowLinkedImportId?: boolean;
+  /** Parsed JSON: the lines of a split, as for `transactions split` (see validateSplits) */
+  splits?: unknown;
 }
 
 export async function createTransaction(o: TransactionCreateOptions) {
@@ -110,6 +111,15 @@ export async function createTransaction(o: TransactionCreateOptions) {
   const input = { ...o, date: o.date ?? todayDate() };
   checkSharedWriteInput(input);
   const status = statusFields(o);
+  const subtransactions = o.splits === undefined ? undefined : validateSplits(o.splits);
+  if (subtransactions) {
+    if (o.category !== undefined) {
+      throw new YnabCliError('A split transaction has no category of its own: pass --category or --splits, not both.', 400, {
+        hint: 'Put a category_id on each line of --splits instead.',
+      });
+    }
+    checkSplitTotal(subtransactions, toMilliunits(o.amount), 'the transaction amount');
+  }
   if (o.importId !== undefined && (o.importId === '' || o.importId.length > IMPORT_ID_MAX_LENGTH)) {
     throw new YnabCliError(
       `The import ID must be 1 to ${IMPORT_ID_MAX_LENGTH} characters (got ${o.importId.length}).`,
@@ -122,6 +132,10 @@ export async function createTransaction(o: TransactionCreateOptions) {
     ...status,
     ...(o.importId !== undefined ? { import_id: o.importId } : {}),
   };
+  if (subtransactions) {
+    transaction.category_id = null;
+    transaction.subtransactions = subtransactions;
+  }
   if (!o.allowLinkedImportId) await assertNoImportIdsOnLinkedAccounts([transaction], o.budget);
 
   const body: PostTransactionsWrapper = { transaction };
@@ -185,12 +199,21 @@ export async function deleteTransaction(o: TransactionDeleteOptions) {
   return client.deleteTransaction(id, o.budget);
 }
 
-export async function importTransactions(o: { budget?: string; dryRun?: boolean }) {
-  if (o.dryRun) {
-    return dryRunResult([await planRequest('POST', '/transactions/import', undefined, o.budget)]);
-  }
-  const transactionIds = await client.importTransactions(o.budget);
-  return { imported: transactionIds.length, transaction_ids: transactionIds };
+/**
+ * `transactions import` exists to say this. YNAB retired the import request: the SDK documents
+ * that "no import is performed and the response will always contain an empty list", and an
+ * empty answer would read as "nothing to import". So no request is sent.
+ */
+export function refuseImport(): never {
+  throw new YnabCliError(
+    'YNAB no longer imports transactions on request: linked accounts import on their own, so there is nothing to trigger.',
+    501,
+    {
+      hint:
+        'To see what the bank feeds brought in, list recent transactions: ' +
+        'ynab transactions list --since 2026-03-01 --type unapproved',
+    }
+  );
 }
 
 export interface TransactionSplitOptions {
@@ -210,20 +233,7 @@ export async function splitTransaction(o: TransactionSplitOptions) {
   if (existing.deleted) {
     throw new YnabCliError(`Transaction ${id} has been deleted, so it cannot be split.`, 409);
   }
-  const total = subtransactions.reduce((sum, line) => sum + line.amount, 0);
-  if (total !== existing.amount) {
-    const wanted = milliunitsToAmount(existing.amount);
-    throw new YnabCliError(
-      `The split lines add up to ${milliunitsToAmount(total)}, but the transaction amount is ${wanted}.`,
-      400,
-      {
-        hint:
-          total === -existing.amount
-            ? `The signs are reversed: the lines of this transaction must add up to ${wanted} (outflows are negative).`
-            : `Change the line amounts so they add up to ${wanted} (outflows are negative).`,
-      }
-    );
-  }
+  checkSplitTotal(subtransactions, existing.amount, 'the transaction amount');
 
   const currentLines = (existing.subtransactions ?? []).filter((line) => !line.deleted);
   if (currentLines.length === 0) {

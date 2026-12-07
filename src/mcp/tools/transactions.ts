@@ -8,7 +8,6 @@ import {
   createTransaction,
   deleteTransaction,
   findTransfers,
-  importTransactions,
   listTransactions,
   searchTransactions,
   splitTransaction,
@@ -60,6 +59,7 @@ export const transactionTools: ToolDefinition[] = [
       payeeName: z.string().optional().describe(HELP.payeeName),
       category: z.string().optional().describe(HELP.category),
       memo: z.string().optional().describe(HELP.memo),
+      splits: z.array(z.record(z.unknown())).optional().describe(`Array of ${TX_HELP.createSplits}`),
       ...clearedParam,
       approved: z.boolean().optional().describe(TX_HELP.createApproved),
       ...flagColorParam(),
@@ -98,13 +98,6 @@ export const transactionTools: ToolDefinition[] = [
     params: { ...idParam, ...budgetParam, ...dryRunParam },
     // The MCP host's own approval is the confirmation, so there is no `yes` parameter
     run: (args) => deleteTransaction({ ...args, yes: true }),
-  },
-  {
-    name: 'import_transactions',
-    cli: 'transactions import',
-    description: TX_HELP.import,
-    params: { ...budgetParam, ...dryRunParam },
-    run: importTransactions,
   },
   {
     name: 'split_transaction',

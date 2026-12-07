@@ -11,7 +11,7 @@ import {
   createTransaction,
   deleteTransaction,
   findTransfers,
-  importTransactions,
+  refuseImport,
   listTransactions,
   searchTransactions,
   splitTransaction,
@@ -113,6 +113,7 @@ export function createTransactionsCommand(): Command {
     new Option('--payee-name <name>', HELP.payeeName),
     new Option('--category <id-or-name>', HELP.category),
     new Option('--memo <memo>', HELP.memo),
+    new Option('--splits <json>', `JSON array of ${TX_HELP.createSplits}. ${JSON_INPUT_HELP}`),
     clearedOption(),
     approvedOption(TX_HELP.createApproved),
     flagColorOption(),
@@ -128,6 +129,7 @@ export function createTransactionsCommand(): Command {
       'ynab transactions create --account Checking --amount -12.50 --payee-name "Corner Cafe" --category "Dining Out"',
       'ynab transactions create --account Checking --amount 1500 --payee Employer --date 2026-03-01 --cleared cleared --approved',
       'ynab transactions create --account Cash --amount -40 --memo "Farmers market" --flag-color green --import-id cash:2026-03-01:1',
+      'ynab transactions create --account Checking --amount -42.50 --payee-name Grocer --splits \'[{"amount": -30, "category_id": "<category-id>"}, {"amount": -12.50, "category_id": "<category-id>"}]\'',
       'ynab transactions create --account Checking --amount -12.50 --payee-name "Corner Cafe" --dry-run',
     ],
     '--account and --amount are required. Returns the created transaction.\n' +
@@ -135,13 +137,14 @@ export function createTransactionsCommand(): Command {
       '(transfer_payee_id in "ynab accounts list").'
   );
   create.action(
-    withErrorHandling(async (options: TransactionCreateOptions & DeprecatedIdFlags) => {
-      const { payeeId, categoryId, ...flags } = options;
+    withErrorHandling(async (options: Omit<TransactionCreateOptions, 'splits'> & { splits?: string } & DeprecatedIdFlags) => {
+      const { payeeId, categoryId, splits, ...flags } = options;
       outputJson(
         await createTransaction({
           ...flags,
           payee: pick(flags.payee, payeeId),
           category: pick(flags.category, categoryId),
+          ...(splits !== undefined ? { splits: await readJsonInput(splits, '--splits') } : {}),
         })
       );
     })
@@ -204,15 +207,16 @@ export function createTransactionsCommand(): Command {
   );
 
   const importCmd = cmd.command('import').description(TX_HELP.import);
-  addOptions(importCmd, budgetOption(), dryRunOption());
+  addOptions(importCmd, budgetOption());
   addExamples(
     importCmd,
-    ['ynab transactions import', 'ynab transactions import --dry-run'],
-    'Returns { imported, transaction_ids }.'
+    ['ynab transactions import', 'ynab transactions list --since 2026-03-01 --type unapproved'],
+    'Always exits 1 with statusCode 501 and sends nothing. The second example lists what the\n' +
+      'bank feeds brought in.'
   );
   importCmd.action(
-    withErrorHandling(async (options: { budget?: string; dryRun?: boolean }) => {
-      outputJson(await importTransactions(options));
+    withErrorHandling(async () => {
+      refuseImport();
     })
   );
 
