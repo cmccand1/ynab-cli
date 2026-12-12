@@ -1,8 +1,8 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { YnabCliError } from '../lib/errors.js';
-import { runTool, toolAnnotations, toolError, toolResult } from './registry.js';
+import { parseToolArguments, runTool, toolAnnotations, toolError, toolResult } from './registry.js';
 import { TOOLS, createMcpServer, getTool } from './server.js';
 
 async function connect(): Promise<Client> {
@@ -37,6 +37,120 @@ describe('MCP server over a real connection', () => {
   });
 });
 
+describe('MCP arguments are checked as strictly as CLI options', () => {
+  const realFetch = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+  });
+
+  /** Call a tool over a real connection; any request to YNAB fails the test. */
+  async function call(name: string, args?: Record<string, unknown>) {
+    const fetched = vi.fn(() => {
+      throw new Error('a refused call must not reach YNAB');
+    });
+    globalThis.fetch = fetched as unknown as typeof fetch;
+    const mcp = await connect();
+    const result = await mcp.callTool(args === undefined ? { name } : { name, arguments: args });
+    await mcp.close();
+    const text = (result.content as { type: string; text: string }[])[0].text;
+    return { isError: result.isError === true, body: JSON.parse(text), fetched };
+  }
+
+  it('refuses a parameter the tool does not have, instead of dropping it and writing for real', async () => {
+    const { isError, body, fetched } = await call('create_payee', { name: 'Corner Cafe', dry_run: true });
+    expect(isError).toBe(true);
+    expect(body.error).toEqual({
+      name: 'cli_error',
+      detail: 'create_payee has no parameter "dry_run".',
+      statusCode: 400,
+      hint: 'Did you mean "dryRun" instead of "dry_run"? Parameters: name (required), budget, dryRun. Nothing was sent to YNAB.',
+    });
+    expect(fetched).not.toHaveBeenCalled();
+  });
+
+  it('names the current parameter for one an earlier version used', async () => {
+    const { body, fetched } = await call('list_transactions', {
+      budgetId: '22222222-2222-4222-8222-222222222222',
+      sinceDate: '2026-12-01',
+      status: 'cleared',
+      lastKnowledgeOfServer: 5,
+    });
+    expect(body.error.statusCode).toBe(400);
+    expect(body.error.detail).toBe(
+      'list_transactions has no parameters "budgetId", "sinceDate", "status", "lastKnowledgeOfServer".'
+    );
+    expect(body.error.hint).toContain(
+      'Did you mean "budget" instead of "budgetId", "since" instead of "sinceDate", "cleared" instead of "status", ' +
+        '"lastKnowledge" instead of "lastKnowledgeOfServer"?'
+    );
+    expect(fetched).not.toHaveBeenCalled();
+
+    const old = await call('update_transaction', { transactionId: 'x', memo: 'Lunch' });
+    expect(old.body.error.detail).toBe('Invalid arguments for update_transaction: no parameter "transactionId"; "id" is required.');
+    expect(old.body.error.hint).toContain('Did you mean "id" instead of "transactionId"?');
+  });
+
+  it('reports a wrong type, a bad choice and a missing parameter in the usual error shape', async () => {
+    const wrongType = await call('create_transaction', { account: 'Checking', amount: '-12.5' });
+    expect(wrongType.isError).toBe(true);
+    expect(wrongType.body.error).toMatchObject({
+      name: 'cli_error',
+      statusCode: 400,
+      detail: 'Invalid arguments for create_transaction: "amount": Expected number, received string.',
+    });
+
+    const badChoice = await call('create_account', { name: 'X', type: 'bogus', balance: 0 });
+    expect(badChoice.body.error.detail).toMatch(/^Invalid arguments for create_account: "type": Invalid enum value\. Expected 'checking'/);
+
+    const missing = await call('create_payee', {});
+    expect(missing.body.error).toMatchObject({ statusCode: 400, detail: 'Invalid arguments for create_payee: "name" is required.' });
+    expect(wrongType.fetched).not.toHaveBeenCalled();
+  });
+
+  it('takes a call without an arguments member as a call with none', async () => {
+    // Refused by our own check (a JSON error naming the parameter), not by the SDK's
+    const { isError, body } = await call('search_tools');
+    expect(isError).toBe(true);
+    expect(body.error).toMatchObject({ statusCode: 400, detail: 'Invalid arguments for search_tools: "query" is required.' });
+    expect(parseToolArguments(getTool('check_auth'), undefined)).toEqual({});
+    expect(parseToolArguments(getTool('get_user'), {})).toEqual({});
+  });
+
+  it('reports an unknown tool as not found', async () => {
+    const { isError, body } = await call('no_such_tool', {});
+    expect(isError).toBe(true);
+    expect(body.error).toMatchObject({ statusCode: 404, detail: 'No tool is named "no_such_tool".' });
+  });
+
+  it('takes a flag color and an HTTP method in any letter case, as the CLI does', () => {
+    expect(parseToolArguments(getTool('update_transaction'), { id: 't1', flagColor: 'RED' })).toEqual({ id: 't1', flagColor: 'red' });
+    expect(parseToolArguments(getTool('raw_api_call'), { method: 'get', path: '/user' })).toEqual({ method: 'GET', path: '/user' });
+    expect(() => parseToolArguments(getTool('update_transaction'), { id: 't1', flagColor: 'pink' })).toThrow('"flagColor"');
+  });
+
+  it('refuses an unknown parameter on every tool', () => {
+    const accepting = TOOLS.filter((tool) => {
+      try {
+        parseToolArguments(tool, { noSuchParameter: 1 });
+        return true;
+      } catch (error) {
+        return !(error instanceof YnabCliError && error.statusCode === 400 && error.message.includes('"noSuchParameter"'));
+      }
+    }).map((tool) => tool.name);
+    expect(accepting).toEqual([]);
+  });
+
+  it('still shows hosts the plain list of values for a parameter taken in any case', async () => {
+    const mcp = await connect();
+    const { tools } = await mcp.listTools();
+    const properties = (name: string) =>
+      (tools.find((t) => t.name === name)?.inputSchema.properties ?? {}) as Record<string, { enum?: string[] }>;
+    expect(properties('raw_api_call').method.enum).toEqual(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
+    expect(properties('create_transaction').flagColor.enum).toEqual(['red', 'orange', 'yellow', 'green', 'blue', 'purple']);
+    await mcp.close();
+  });
+});
+
 describe('tool behaviour hints', () => {
   const hints = (name: string) => toolAnnotations(getTool(name));
 
@@ -49,6 +163,15 @@ describe('tool behaviour hints', () => {
     expect(hints('create_payee')).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false });
     expect(hints('update_payee')).toMatchObject({ readOnlyHint: false, destructiveHint: true });
     expect(hints('delete_payee')).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+  });
+
+  it('does not call raw API access safe to repeat: a POST sent twice creates two things', () => {
+    expect(hints('raw_api_call')).toEqual({
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true,
+    });
   });
 
   it('never marks a tool that takes dryRun as read-only', () => {

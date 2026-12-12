@@ -7,6 +7,17 @@ import { CLEARED_STATUSES, FLAG_COLORS, TRANSACTION_TYPES } from '../lib/utils.j
  * src/lib/options.ts: same names (camelCased), same wording, same validation.
  */
 
+/**
+ * A value the CLI takes in any letter case (--flag-color RED, "ynab api get") is taken the
+ * same way here. The schema hosts are shown is still the plain list of values.
+ */
+export function anyCase<T extends z.ZodTypeAny>(schema: T, to: 'lower' | 'upper') {
+  return z.preprocess(
+    (value) => (typeof value !== 'string' ? value : to === 'lower' ? value.toLowerCase() : value.toUpperCase()),
+    schema
+  );
+}
+
 export const budgetParam = { budget: z.string().optional().describe(HELP.budget) };
 
 export const fieldsParam = { fields: z.string().optional().describe(HELP.fields) };
@@ -57,7 +68,7 @@ export function transactionFilterParams(options: { omit?: Omittable[] } = {}) {
 export const clearedParam = { cleared: z.enum(CLEARED_STATUSES).optional().describe(HELP.cleared) };
 
 export const flagColorParam = (clearable = false) => ({
-  flagColor: (clearable ? z.enum([...FLAG_COLORS, '']) : z.enum(FLAG_COLORS))
+  flagColor: anyCase(clearable ? z.enum([...FLAG_COLORS, '']) : z.enum(FLAG_COLORS), 'lower')
     .optional()
     .describe(clearable ? `${HELP.flagColor}; pass "" to clear it` : HELP.flagColor),
 });

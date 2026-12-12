@@ -1,5 +1,5 @@
-import type { z } from 'zod/v3';
-import { describeError } from '../lib/errors.js';
+import { z } from 'zod/v3';
+import { describeError, YnabCliError } from '../lib/errors.js';
 import { toOutput } from '../lib/output.js';
 
 /**
@@ -63,9 +63,79 @@ export function toolError(error: unknown) {
   };
 }
 
+/** Parameter names from before the tools took the CLI's names, where a suffix rule does not find them. */
+const FORMER_NAMES: Record<string, string> = {
+  transactionid: 'id',
+  scheduledtransactionid: 'id',
+  categorygroupid: 'group',
+  status: 'cleared',
+  maxdays: 'days',
+  budgeted: 'amount',
+};
+
+/** The parameter a caller most likely meant: dry_run for dryRun, budgetId for budget, sinceDate for since. */
+function suggestParameter(given: string, names: string[]): string | undefined {
+  const key = given.replace(/[^a-z0-9]/gi, '').toLowerCase();
+  const former = FORMER_NAMES[key];
+  if (former && names.includes(former)) return former;
+  return names.find((name) => {
+    const lower = name.toLowerCase();
+    return key === lower || ['id', 'date', 'ofserver'].some((suffix) => key === lower + suffix);
+  });
+}
+
+/**
+ * Check a call's arguments against the tool's parameters. This is the MCP counterpart of
+ * Commander's parsing: a missing or mistyped value is a 400 in the usual error shape, and
+ * so is a parameter the tool does not have. Dropping an unknown parameter instead would
+ * turn a misspelled dryRun into a real write, and a misspelled budget into the default one.
+ */
+export function parseToolArguments(tool: ToolDefinition, args: unknown): Record<string, unknown> {
+  const parsed = z
+    .object(tool.params)
+    .strict()
+    .safeParse(args ?? {});
+  if (parsed.success) return parsed.data;
+
+  const names = Object.keys(tool.params);
+  const unknown: string[] = [];
+  const problems: string[] = [];
+  for (const issue of parsed.error.issues) {
+    const where = issue.path.join('.');
+    if (issue.code === 'unrecognized_keys') {
+      unknown.push(...issue.keys);
+    } else if (issue.code === 'invalid_type' && issue.received === 'undefined') {
+      problems.push(`"${where}" is required`);
+    } else {
+      problems.push(where ? `"${where}": ${issue.message}` : issue.message);
+    }
+  }
+
+  const parts: string[] = [];
+  if (unknown.length > 0) {
+    parts.push(`no parameter${unknown.length === 1 ? '' : 's'} ${unknown.map((key) => `"${key}"`).join(', ')}`);
+  }
+  parts.push(...problems);
+  const detail =
+    unknown.length > 0 && problems.length === 0
+      ? `${tool.name} has ${parts[0]}.`
+      : `Invalid arguments for ${tool.name}: ${parts.join('; ')}.`;
+
+  const meant = unknown
+    .map((key) => [key, suggestParameter(key, names)] as const)
+    .filter(([, name]) => name !== undefined)
+    .map(([key, name]) => `"${name}" instead of "${key}"`);
+  const listed = names.map((name) => (tool.params[name].isOptional() ? name : `${name} (required)`));
+  const hint =
+    (meant.length > 0 ? `Did you mean ${meant.join(', ')}? ` : '') +
+    (names.length > 0 ? `Parameters: ${listed.join(', ')}.` : 'This tool takes no parameters.') +
+    ' Nothing was sent to YNAB.';
+  throw new YnabCliError(detail, 400, { hint });
+}
+
 export async function runTool(tool: ToolDefinition, args: unknown) {
   try {
-    return toolResult(await tool.run(args ?? {}), tool.raw);
+    return toolResult(await tool.run(parseToolArguments(tool, args)), tool.raw);
   } catch (error) {
     return toolError(error);
   }

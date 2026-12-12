@@ -1,9 +1,10 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod/v3';
 import { YnabCliError } from '../lib/errors.js';
 import { VERSION } from '../lib/version.js';
-import { runTool, toolAnnotations, type ToolAnnotations, type ToolDefinition } from './registry.js';
+import { runTool, toolAnnotations, toolError, type ToolAnnotations, type ToolDefinition } from './registry.js';
 import { accountTools } from './tools/accounts.js';
 import { budgetTools } from './tools/budgets.js';
 import { categoryTools } from './tools/categories.js';
@@ -71,6 +72,22 @@ export function createMcpServer(): McpServer {
       (args) => runTool(tool, args)
     );
   }
+
+  // Registration above is what tools/list is answered from. Calls are answered here rather
+  // than by the SDK, which drops arguments a tool does not have and reports a bad argument
+  // in its own words: runTool refuses both in the one error shape, and a call without an
+  // arguments member (which MCP allows) is a call with none.
+  server.server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    const tool = TOOLS.find((t) => t.name === request.params.name);
+    if (!tool) {
+      return toolError(
+        new YnabCliError(`No tool is named "${request.params.name}".`, 404, {
+          hint: 'Call search_tools with a word for what you want to do, for example "transaction".',
+        })
+      );
+    }
+    return runTool(tool, request.params.arguments);
+  });
   return server;
 }
 
