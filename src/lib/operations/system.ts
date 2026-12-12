@@ -55,9 +55,13 @@ export async function login(o: { token: string }) {
 }
 
 export async function logout() {
-  const removed = await auth.logout();
-  client.clearApi();
-  return { logged_out: true, credential_removed: removed };
+  try {
+    const removed = await auth.logout();
+    return { logged_out: true, credential_removed: removed };
+  } finally {
+    // Also after a failure: the token may be gone, and a long-lived process must not go on using it
+    client.clearApi();
+  }
 }
 
 const BODY_METHODS = ['POST', 'PUT', 'PATCH'];

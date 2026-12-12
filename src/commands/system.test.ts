@@ -42,6 +42,7 @@ vi.mock('../lib/output.js', () => ({
 
 import { client } from '../lib/api-client.js';
 import { auth } from '../lib/auth.js';
+import { YnabCliError } from '../lib/errors.js';
 import { outputError, outputJson } from '../lib/output.js';
 import { budgetTools } from '../mcp/tools/budgets.js';
 import { systemTools } from '../mcp/tools/system.js';
@@ -220,6 +221,15 @@ describe('ynab auth', () => {
     await authCmd('logout');
     expect(out).toHaveBeenCalledWith({ logged_out: true, credential_removed: false });
     expect(mock.clearApi).toHaveBeenCalled();
+  });
+
+  it('a logout that fails part-way still drops the client built with the old token', async () => {
+    authMock.logout.mockRejectedValue(
+      new YnabCliError('The stored token was removed, but the default budget is still set. Not writable', 500)
+    );
+    await expectCliError(() => authCmd('logout'), 500);
+    expect(mock.clearApi).toHaveBeenCalled();
+    expect(out).not.toHaveBeenCalled();
   });
 
   it('the check_auth tool runs the same operation', async () => {

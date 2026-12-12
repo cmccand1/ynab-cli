@@ -96,7 +96,8 @@ export class AuthManager {
   /**
    * Remove the stored token and the default budget; true when a token was removed. The
    * default budget is forgotten even when the keychain cannot be opened, so the half of a
-   * logout that can be done is done before the failure is reported.
+   * logout that can be done is done before the failure is reported. A failure names the
+   * half that was done, so the caller knows what is left.
    */
   async logout(): Promise<boolean> {
     let removed: boolean;
@@ -110,7 +111,15 @@ export class AuthManager {
       }
       throw error;
     }
-    config.clearDefaultBudget();
+    try {
+      config.clearDefaultBudget();
+    } catch (error) {
+      if (!(error instanceof YnabCliError)) throw error;
+      const token = removed ? 'The stored token was removed' : 'There was no stored token to remove';
+      throw new YnabCliError(`${token}, but the default budget is still set. ${error.message}`, error.statusCode, {
+        hint: error.hint,
+      });
+    }
     return removed;
   }
 }

@@ -34,6 +34,7 @@ describe('the config store', () => {
     const values = new Map<string, string>();
     open.mockReturnValue({
       get: (key: string) => values.get(key),
+      has: (key: string) => values.has(key),
       set: (key: string, value: string) => values.set(key, value),
       delete: (key: string) => values.delete(key),
     });
@@ -110,11 +111,62 @@ describe('the config store', () => {
     const values = new Map<string, string>();
     open.mockReset().mockReturnValue({
       get: (key: string) => values.get(key),
+      has: (key: string) => values.has(key),
       set: (key: string, value: string) => values.set(key, value),
       delete: (key: string) => values.delete(key),
     });
     config.setDefaultBudget('b1');
     expect(config.getDefaultBudget()).toBe('b1');
+  });
+
+  it('sees a default that another process stores later, as a long-lived MCP server must', async () => {
+    open.mockImplementation(() => {
+      throw fsError('EACCES', 'open', `${DIR}/config.json.tmp-1234`);
+    });
+    const config = await freshConfig();
+    expect(config.getDefaultBudget()).toBeUndefined();
+
+    // The directory became writable and "ynab budgets set-default" was run in a terminal
+    existsSync.mockImplementation((path: string) => path === `${DIR}/config.json`);
+    const values = new Map([['defaultBudget', 'b2']]);
+    open.mockReset().mockReturnValue({
+      get: (key: string) => values.get(key),
+      has: (key: string) => values.has(key),
+      delete: (key: string) => values.delete(key),
+    });
+    expect(config.getDefaultBudget()).toBe('b2');
+    config.clearDefaultBudget();
+    expect(values.has('defaultBudget')).toBe(false);
+  });
+
+  it('reports a config file that can be read but not changed, and writes nothing when there is nothing to clear', async () => {
+    const values = new Map<string, string>();
+    const refuse = () => {
+      throw fsError('EACCES', 'open', `${DIR}/config.json.tmp-1234`);
+    };
+    const write = vi.fn(refuse);
+    open.mockReturnValue({
+      get: (key: string) => values.get(key),
+      has: (key: string) => values.has(key),
+      set: write,
+      delete: write,
+    });
+    const config = await freshConfig();
+
+    // No default is stored: clearing it has nothing to write
+    expect(() => config.clearDefaultBudget()).not.toThrow();
+    expect(write).not.toHaveBeenCalled();
+
+    const cannotWrite = expect.objectContaining({
+      statusCode: 500,
+      message: expect.stringMatching(/^The ynab-cli config file could not be written: EACCES/),
+      hint: expect.stringContaining('pass --budget <id-or-name>'),
+    });
+    expect(() => config.setDefaultBudget('b1')).toThrow(cannotWrite);
+    values.set('defaultBudget', 'b2');
+    expect(() => config.clearDefaultBudget()).toThrow(cannotWrite);
+    // The stored default is still what is read
+    expect(config.getDefaultBudget()).toBe('b2');
   });
 
   it('still fails on a config file that exists but is damaged, and says --budget works meanwhile', async () => {

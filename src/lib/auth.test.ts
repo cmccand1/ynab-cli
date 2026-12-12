@@ -185,12 +185,24 @@ describe('AuthManager', () => {
       clear.mockRestore();
     });
 
-    it('reports a config failure when the token itself was removed', async () => {
-      mockEntry.deletePassword.mockReturnValue(true);
+    it('says what became of the token when the default budget could not be cleared', async () => {
       const clear = vi.spyOn(config, 'clearDefaultBudget').mockImplementation(() => {
-        throw new YnabCliError('The ynab-cli config file could not be read: damaged', 500);
+        throw new YnabCliError('The ynab-cli config file could not be written: EACCES', 500, { hint: 'Make it writable.' });
       });
-      await expect(auth.logout()).rejects.toThrow('config file could not be read');
+
+      mockEntry.deletePassword.mockReturnValue(true);
+      const removed = (await auth.logout().catch((e: unknown) => e)) as YnabCliError;
+      expect(removed).toBeInstanceOf(YnabCliError);
+      expect(removed.message).toBe(
+        'The stored token was removed, but the default budget is still set. The ynab-cli config file could not be written: EACCES'
+      );
+      expect(removed.statusCode).toBe(500);
+      expect(removed.hint).toBe('Make it writable.');
+
+      mockEntry.deletePassword.mockReturnValue(false);
+      await expect(auth.logout()).rejects.toThrow(
+        'There was no stored token to remove, but the default budget is still set. The ynab-cli config file could not be written: EACCES'
+      );
       clear.mockRestore();
     });
 

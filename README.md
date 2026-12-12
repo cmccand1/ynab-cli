@@ -50,7 +50,7 @@ ynab budgets set-default "Household"        # ID or name
 ynab accounts list --budget "Side Business" # overrides the default
 ```
 
-The budget is taken from `--budget`, then from `ynab budgets set-default`, then from `YNAB_BUDGET_ID`. Where the config file cannot be created (a read-only home directory, a container), there is simply no stored default, and `--budget` or `YNAB_BUDGET_ID` decides.
+The budget is taken from `--budget`, then from `ynab budgets set-default`, then from `YNAB_BUDGET_ID`. Where the config file cannot be created (a read-only home directory, a container), there is simply no stored default, and `--budget` or `YNAB_BUDGET_ID` decides. A config file that is there but damaged or unreadable is an error instead, because the default it holds is unknown; `--budget` still works.
 
 ## Conventions
 

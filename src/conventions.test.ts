@@ -249,4 +249,20 @@ describe('MCP tools mirror the CLI', () => {
       expect(Object.keys(tool.params).sort()).toEqual(cliInputs);
     }
   );
+
+  it('never names, in the help of a tool or a parameter, a flag the tool has no parameter for', () => {
+    // The same rule as for CLI options: shared wording must be true on every tool that uses it
+    const offenders = TOOLS.flatMap((tool) =>
+      [
+        ['description', tool.description] as const,
+        ...Object.entries(tool.params).map(([name, schema]) => [name, schema.description ?? ''] as const),
+      ].flatMap(([where, text]) =>
+        [...text.matchAll(/(?<![\w"-])--[a-z][a-z-]*/g)]
+          .map((match) => match[0])
+          .filter((flag) => !(camel(flag.slice(2)) in tool.params))
+          .map((flag) => `${tool.name} ${where}: ${flag}`)
+      )
+    );
+    expect(offenders).toEqual([]);
+  });
 });
