@@ -29,6 +29,7 @@ vi.mock('./config.js', () => ({
 
 import { AuthManager, resetKeyringForTesting } from './auth.js';
 import { config } from './config.js';
+import { YnabCliError } from './errors.js';
 
 describe('AuthManager', () => {
   let auth: AuthManager;
@@ -92,14 +93,26 @@ describe('AuthManager', () => {
       expect(result).toBe(false);
     });
 
-    it('should throw error when keyring setPassword fails', async () => {
+    it('reports a keychain that refuses the token as a 500 with a remedy', async () => {
       mockEntry.setPassword.mockImplementation(() => {
         throw new Error('Secret Service: no result found');
       });
 
-      await expect(auth.setAccessToken(testToken)).rejects.toThrow(
-        /Failed to store token in keychain/
-      );
+      const failure = auth.setAccessToken(testToken);
+      await expect(failure).rejects.toBeInstanceOf(YnabCliError);
+      await expect(failure).rejects.toMatchObject({
+        statusCode: 500,
+        message: 'The token could not be stored in the OS keychain: Secret Service: no result found',
+        hint: expect.stringContaining('YNAB_API_KEY'),
+      });
+    });
+
+    it('reports a keychain that cannot delete as a 500', async () => {
+      mockEntry.deletePassword.mockImplementation(() => {
+        throw new Error('locked');
+      });
+      await expect(auth.deleteAccessToken()).rejects.toMatchObject({ statusCode: 500 });
+      mockEntry.deletePassword.mockReset();
     });
   });
 
@@ -146,11 +159,58 @@ describe('AuthManager', () => {
   });
 
   describe('logout', () => {
+    it('forgets the default budget even when the keychain cannot be opened, then reports the failure', async () => {
+      config.setDefaultBudget('test-budget-id');
+      mockEntry.deletePassword.mockImplementation(() => {
+        throw new Error("Couldn't access platform storage: AccessDenied\n\nCaused by:\n    AccessDenied\n\nStack backtrace:\n   0: <unknown>");
+      });
+
+      const error = await auth.logout().catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(YnabCliError);
+      expect((error as YnabCliError).message).toBe(
+        "The token could not be removed from the OS keychain: Couldn't access platform storage: AccessDenied"
+      );
+      expect(config.getDefaultBudget()).toBeUndefined();
+    });
+
+    it('reports the keychain failure, not a config failure that follows it', async () => {
+      mockEntry.deletePassword.mockImplementation(() => {
+        throw new Error("Couldn't access platform storage: AccessDenied");
+      });
+      const clear = vi.spyOn(config, 'clearDefaultBudget').mockImplementation(() => {
+        throw new YnabCliError('The ynab-cli config file could not be read: damaged', 500);
+      });
+      await expect(auth.logout()).rejects.toThrow('The token could not be removed from the OS keychain');
+      expect(clear).toHaveBeenCalledTimes(1);
+      clear.mockRestore();
+    });
+
+    it('says what became of the token when the default budget could not be cleared', async () => {
+      const clear = vi.spyOn(config, 'clearDefaultBudget').mockImplementation(() => {
+        throw new YnabCliError('The ynab-cli config file could not be written: EACCES', 500, { hint: 'Make it writable.' });
+      });
+
+      mockEntry.deletePassword.mockReturnValue(true);
+      const removed = (await auth.logout().catch((e: unknown) => e)) as YnabCliError;
+      expect(removed).toBeInstanceOf(YnabCliError);
+      expect(removed.message).toBe(
+        'The stored token was removed, but the default budget is still set. The ynab-cli config file could not be written: EACCES'
+      );
+      expect(removed.statusCode).toBe(500);
+      expect(removed.hint).toBe('Make it writable.');
+
+      mockEntry.deletePassword.mockReturnValue(false);
+      await expect(auth.logout()).rejects.toThrow(
+        'There was no stored token to remove, but the default budget is still set. The ynab-cli config file could not be written: EACCES'
+      );
+      clear.mockRestore();
+    });
+
     it('should remove token and clear default budget', async () => {
       config.setDefaultBudget('test-budget-id');
+      mockEntry.deletePassword.mockReturnValue(true);
 
-      await auth.logout();
-
+      expect(await auth.logout()).toBe(true);
       expect(config.getDefaultBudget()).toBeUndefined();
     });
   });

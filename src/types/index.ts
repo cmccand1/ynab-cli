@@ -9,14 +9,6 @@ export interface YnabError {
   detail: string;
 }
 
-export interface ApiErrorResponse {
-  error: YnabError;
-}
-
 export interface OutputOptions {
   compact?: boolean;
-}
-
-export interface CommandOptions extends OutputOptions {
-  budget?: string;
 }

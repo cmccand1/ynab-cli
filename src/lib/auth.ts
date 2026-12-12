@@ -1,14 +1,18 @@
 import { Entry } from '@napi-rs/keyring';
 import { config } from './config.js';
+import { YnabCliError } from './errors.js';
 
 const SERVICE_NAME = 'ynab-cli';
 const ACCOUNT_NAME = 'access-token';
 
-const KEYRING_UNAVAILABLE_ERROR =
-  'Keychain storage unavailable. Cannot store credentials securely.\n' +
-  'On Linux, install libsecret: sudo apt-get install libsecret-1-dev\n' +
-  'Then reinstall: bun install -g @stephendolan/ynab-cli\n' +
-  'Alternatively, use the YNAB_API_KEY environment variable.';
+const KEYCHAIN_HINT =
+  'On Linux, install libsecret (sudo apt-get install libsecret-1-dev) and make sure the Secret Service ' +
+  'is running and unlocked (gnome-keyring-daemon --unlock). Or skip the keychain: set YNAB_API_KEY ' +
+  'to your personal access token.';
+
+/** The first line of what the keychain library said: the rest is a backtrace. */
+const reason = (error: unknown): string =>
+  (error instanceof Error ? error.message : String(error)).split('\n')[0].trim();
 
 let keyring: Entry | null | undefined = undefined;
 
@@ -63,31 +67,60 @@ export class AuthManager {
   async setAccessToken(token: string): Promise<void> {
     const entry = getKeyring();
     if (!entry) {
-      throw new Error(KEYRING_UNAVAILABLE_ERROR);
+      throw new YnabCliError('The OS keychain is not available, so the token cannot be stored.', 500, {
+        hint: KEYCHAIN_HINT,
+      });
     }
     try {
       entry.setPassword(token);
     } catch (error) {
-      throw new Error(
-        `Failed to store token in keychain: ${error instanceof Error ? error.message : error}\n\n` +
-          'On Linux, ensure the Secret Service is running and unlocked.\n' +
-          'Try: gnome-keyring-daemon --unlock\n' +
-          'Or use the YNAB_API_KEY environment variable instead.'
-      );
+      throw new YnabCliError(`The token could not be stored in the OS keychain: ${reason(error)}`, 500, {
+        hint: KEYCHAIN_HINT,
+      });
     }
   }
 
+  /** Remove the stored token; true when there was one to remove. */
   async deleteAccessToken(): Promise<boolean> {
     const entry = getKeyring();
-    if (entry) {
+    if (!entry) return false;
+    try {
       return entry.deletePassword();
+    } catch (error) {
+      throw new YnabCliError(`The token could not be removed from the OS keychain: ${reason(error)}`, 500, {
+        hint: KEYCHAIN_HINT,
+      });
     }
-    return false;
   }
 
-  async logout(): Promise<void> {
-    await this.deleteAccessToken();
-    config.clearDefaultBudget();
+  /**
+   * Remove the stored token and the default budget; true when a token was removed. The
+   * default budget is forgotten even when the keychain cannot be opened, so the half of a
+   * logout that can be done is done before the failure is reported. A failure names the
+   * half that was done, so the caller knows what is left.
+   */
+  async logout(): Promise<boolean> {
+    let removed: boolean;
+    try {
+      removed = await this.deleteAccessToken();
+    } catch (error) {
+      try {
+        config.clearDefaultBudget();
+      } catch {
+        // The keychain failure is the one to report: it says the token is still there
+      }
+      throw error;
+    }
+    try {
+      config.clearDefaultBudget();
+    } catch (error) {
+      if (!(error instanceof YnabCliError)) throw error;
+      const token = removed ? 'The stored token was removed' : 'There was no stored token to remove';
+      throw new YnabCliError(`${token}, but the default budget is still set. ${error.message}`, error.statusCode, {
+        hint: error.hint,
+      });
+    }
+    return removed;
   }
 }
 

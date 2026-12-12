@@ -1,5 +1,6 @@
 import type { OutputOptions } from '../types/index.js';
-import { convertMilliunitsToAmounts } from './utils.js';
+import type { ErrorBody } from './errors.js';
+import { convertMilliunitsToAmounts, Raw } from './utils.js';
 
 let globalOutputOptions: OutputOptions = {};
 
@@ -7,20 +8,28 @@ export function setOutputOptions(options: OutputOptions): void {
   globalOutputOptions = options;
 }
 
-export function outputJson(data: unknown, options: OutputOptions = {}): void {
-  const convertedData = convertMilliunitsToAmounts(data);
-  const mergedOptions = { ...globalOutputOptions, ...options };
-  const jsonString = mergedOptions.compact
-    ? JSON.stringify(convertedData)
-    : JSON.stringify(convertedData, null, 2);
-
-  console.log(jsonString);
+/** The output of a command as it will be printed: amounts converted, raw() values untouched. */
+export function toOutput(data: unknown): unknown {
+  return convertMilliunitsToAmounts(data);
 }
 
-export function outputError(error: { name: string; detail: string; statusCode: number }): void {
-  const jsonString = globalOutputOptions.compact
-    ? JSON.stringify({ error })
-    : JSON.stringify({ error }, null, 2);
-
-  console.error(jsonString);
+function stringify(data: unknown): string {
+  // Raw values serialize through their toJSON()
+  return globalOutputOptions.compact ? JSON.stringify(data) : JSON.stringify(data, null, 2);
 }
+
+/**
+ * Write a result to stdout as JSON. Amount fields are converted from YNAB's milliunits to
+ * currency units; wrap a value in raw() to print it exactly as it is.
+ */
+export function outputJson(data: unknown): void {
+  // undefined is not JSON; print null so stdout always parses
+  console.log(stringify(toOutput(data) ?? null));
+}
+
+/** Write an error to stderr as JSON: { "error": { name, detail, statusCode, hint? } }. */
+export function outputError(error: ErrorBody): void {
+  console.error(stringify({ error }));
+}
+
+export { Raw };
