@@ -43,16 +43,20 @@ Examples:
 
 const COMPACT_HELP = 'Print JSON on one line instead of indented';
 
-function leafCommands(command: Command): Command[] {
-  return command.commands.length === 0 ? [command] : command.commands.flatMap(leafCommands);
+/** Every command below the root: the groups ("accounts") and the commands they hold. */
+function commandsBelow(command: Command): Command[] {
+  return command.commands.flatMap((child) => [child, ...commandsBelow(child)]);
 }
 
 /**
- * --compact is a root option, listed once under "Global Options". It is also taken after
- * the command ("ynab accounts list -c"), where the command itself has to know it.
+ * --compact is a root option, listed once under "Global Options". It is also taken further
+ * along the line ("ynab accounts -c list", "ynab accounts list -c"), where the group or
+ * the command itself has to know it.
  */
 function acceptCompact(command: Command): void {
   command.addOption(new Option('-c, --compact', COMPACT_HELP).hideHelp());
+  // A group, like the root, takes its options only before its subcommand
+  if (command.commands.length > 0) command.enablePositionalOptions();
 }
 
 /** "ynab transactions create" for the command an error came from. */
@@ -119,8 +123,13 @@ export function createProgram(): Command {
     // in the whole command line, and a value that merely starts like one is taken apart:
     // --memo "-check 1042" lost its "c", and --payee-name "-Venmo" printed the version
     .enablePositionalOptions()
-    .hook('preAction', (thisCommand, actionCommand) => {
-      setOutputOptions({ compact: Boolean(thisCommand.opts().compact || actionCommand.opts().compact) });
+    .hook('preAction', (_root, actionCommand) => {
+      // Wherever it was written: before the group, before the command or after it
+      let compact = false;
+      for (let command: Command | null = actionCommand; command; command = command.parent) {
+        if (command.opts().compact) compact = true;
+      }
+      setOutputOptions({ compact });
     })
     .addHelpText('after', CONVENTIONS);
 
@@ -137,7 +146,7 @@ export function createProgram(): Command {
   program.addCommand(createApiCommand());
   program.addCommand(createMcpCommand());
 
-  leafCommands(program).forEach(acceptCompact);
+  commandsBelow(program).forEach(acceptCompact);
   configureErrors(program);
   return program;
 }

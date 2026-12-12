@@ -84,6 +84,8 @@ describe('--compact', () => {
   it.each([
     ['before the command', ['--compact', ...create]],
     ['as -c before the command', ['-c', ...create]],
+    ['between the group and the command', ['payees', '--compact', ...create.slice(1)]],
+    ['as -c between the group and the command', ['payees', '-c', ...create.slice(1)]],
     ['after the command', [...create, '--compact']],
     ['as -c after the command', [...create, '-c']],
   ])('is taken %s', async (_where, args) => {
