@@ -1,4 +1,4 @@
-import { Command, type CommanderError } from 'commander';
+import { Command, type CommanderError, Option } from 'commander';
 import { createAccountsCommand } from './commands/accounts.js';
 import { createApiCommand } from './commands/api.js';
 import { createAuthCommand } from './commands/auth.js';
@@ -41,6 +41,20 @@ Examples:
   ynab transactions create --account Checking --amount -12.50 --payee-name "Corner Cafe" --dry-run
   ynab <command> --help`;
 
+const COMPACT_HELP = 'Print JSON on one line instead of indented';
+
+function leafCommands(command: Command): Command[] {
+  return command.commands.length === 0 ? [command] : command.commands.flatMap(leafCommands);
+}
+
+/**
+ * --compact is a root option, listed once under "Global Options". It is also taken after
+ * the command ("ynab accounts list -c"), where the command itself has to know it.
+ */
+function acceptCompact(command: Command): void {
+  command.addOption(new Option('-c, --compact', COMPACT_HELP).hideHelp());
+}
+
 /** "ynab transactions create" for the command an error came from. */
 function commandPath(command: Command): string {
   const names: string[] = [];
@@ -72,11 +86,17 @@ function configureErrors(command: Command): void {
       }),
   });
   command.exitOverride((error: CommanderError) => {
-    if (error.code === 'commander.help') {
+    // Commander stops with commander.help both when "help [command]" has printed the help
+    // (exit code 0) and when a group was run without a subcommand, or "help" was asked for
+    // a command that does not exist. Only the second kind is an error
+    if (error.code === 'commander.help' && error.exitCode !== 0) {
       const subcommands = command.commands.map((c) => c.name()).filter((name) => name !== 'help');
+      const asked = command.args[0] === 'help' ? command.args[1] : undefined;
       outputError({
         name: 'cli_error',
-        detail: `"${commandPath(command)}" needs a subcommand: ${subcommands.join(', ')}.`,
+        detail: asked
+          ? `"${commandPath(command)}" has no command "${asked}". Commands: ${subcommands.join(', ')}.`
+          : `"${commandPath(command)}" needs a subcommand: ${subcommands.join(', ')}.`,
         statusCode: 400,
         hint: `Run "${commandPath(command)} --help" for usage and examples.`,
       });
@@ -94,9 +114,13 @@ export function createProgram(): Command {
     .name('ynab')
     .description('Command-line interface for You Need a Budget (YNAB), built for scripts and coding agents')
     .version(VERSION)
-    .option('-c, --compact', 'Print JSON on one line instead of indented')
-    .hook('preAction', (thisCommand) => {
-      setOutputOptions({ compact: thisCommand.opts().compact });
+    .option('-c, --compact', COMPACT_HELP)
+    // Root options count only before the command. Without this, Commander looks for them
+    // in the whole command line, and a value that merely starts like one is taken apart:
+    // --memo "-check 1042" lost its "c", and --payee-name "-Venmo" printed the version
+    .enablePositionalOptions()
+    .hook('preAction', (thisCommand, actionCommand) => {
+      setOutputOptions({ compact: Boolean(thisCommand.opts().compact || actionCommand.opts().compact) });
     })
     .addHelpText('after', CONVENTIONS);
 
@@ -113,6 +137,7 @@ export function createProgram(): Command {
   program.addCommand(createApiCommand());
   program.addCommand(createMcpCommand());
 
+  leafCommands(program).forEach(acceptCompact);
   configureErrors(program);
   return program;
 }
