@@ -148,7 +148,19 @@ export async function createScheduledTransaction(o: ScheduledCreateOptions) {
   if (o.dryRun) {
     return dryRunResult([await planRequest('POST', '/scheduled_transactions', body, o.budget)]);
   }
-  return client.createScheduledTransaction(body, o.budget);
+
+  const created = await client.createScheduledTransaction(body, o.budget);
+  const problems = unappliedChanges(fields, created);
+  if (problems.length > 0) {
+    throw new YnabCliError(
+      `YNAB created scheduled transaction ${created.id} but did not apply all of it: ${problems.join('; ')}. Everything else that was passed is saved.`,
+      502,
+      {
+        hint: `Do not create it again: it exists. Set what is missing with "ynab scheduled update ${created.id}"; a payee that already exists can be passed as the payee (ID or exact name) instead of a payee name.`,
+      }
+    );
+  }
+  return created;
 }
 
 /**
@@ -298,7 +310,21 @@ export async function deleteScheduledTransaction(o: ScheduledDeleteOptions) {
     return dryRunResult(requests, { scheduled_transaction: existing });
   }
 
-  if (reset) await client.updateScheduledTransaction(o.id, reset, o.budget);
+  if (reset) {
+    try {
+      await client.updateScheduledTransaction(o.id, reset, o.budget);
+    } catch (error) {
+      // The caller asked for a delete and passed no date: say which step failed, and that
+      // the delete itself was never sent
+      const cause = describeError(error);
+      throw new YnabCliError(
+        `Scheduled transaction ${o.id} was not deleted: moving its first date to ${existing.date_next}, which ` +
+          `has to come first, was refused: ${cause.detail.replace(/\.$/, '')}. Nothing changed.`,
+        cause.statusCode,
+        cause.hint ? { hint: cause.hint } : {}
+      );
+    }
+  }
   const moved = reset ? ` Its first date was already moved from ${existing.date_first} to ${existing.date_next}.` : '';
 
   let deleted: ScheduledTransaction;

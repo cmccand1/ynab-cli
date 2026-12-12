@@ -12,10 +12,12 @@ export type PayeeCategorization = (typeof PAYEE_CATEGORIZATIONS)[number];
 export async function listPayees(o: { budget?: string; active?: boolean } & ListOutputOptions) {
   validateListOptions(o);
   const result = await client.getPayees(o.budget, o.lastKnowledge);
-  return shapeList('payees', onlyActive(result.payees, o.active), result.server_knowledge, o);
+  const rows = onlyActive(result.payees, o.active, (payee) => payee.hidden === true);
+  return shapeList('payees', rows, result.server_knowledge, o);
 }
 
 export async function viewPayee(o: { payee: string; budget?: string; fields?: string }) {
+  validateListOptions({ fields: o.fields });
   const id = await resolvePayeeId(o.payee, o.budget);
   return shapeItem(await client.getPayee(id, o.budget), o.fields);
 }
@@ -123,6 +125,7 @@ export async function listPayeeLocations(
 }
 
 export async function viewPayeeLocation(o: { id: string; budget?: string; fields?: string }) {
+  validateListOptions({ fields: o.fields });
   return shapeItem(await client.getPayeeLocation(o.id, o.budget), o.fields);
 }
 

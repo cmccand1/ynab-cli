@@ -63,6 +63,28 @@ const isList = (path: string): boolean =>
 /** Commands that return one entity: each must offer --fields. */
 const isView = (path: string): boolean => /(^| )(view|settings|location)$/.test(path);
 
+/**
+ * Commands that are none of the three: they return one object that is not a YNAB entity,
+ * touch only local state, or explain an API gap. The rules above find a command by its
+ * name, so a new command whose name they do not know must be added to one of them or
+ * listed here; "is one of a kind" below fails until it is.
+ */
+const OTHER = new Set([
+  'auth login',
+  'auth status',
+  'auth logout',
+  'user info',
+  'budgets set-default',
+  'budgets get-default',
+  'budgets clear-default',
+  'categories hide',
+  'categories unhide',
+  'transactions import',
+  'transactions summary', // an object of totals
+  'transactions find-transfers', // an object holding the candidates
+  'mcp',
+]);
+
 /** CLI commands with no MCP tool, and why. */
 const CLI_ONLY = new Set([
   'auth login', // stores a secret; not something a tool call should do
@@ -93,6 +115,15 @@ describe('every command', () => {
     expect(help).toMatch(/Examples:\n {2}ynab /);
     // Examples live in their own section, not inside the description
     expect(command.description()).not.toMatch(/Examples?:/);
+  });
+
+  it.each(ALL.map((leaf) => leaf.path))('%s is one of a kind: a write, a list, a view, or listed as none of them', (path) => {
+    const kinds = [isWrite(path), isList(path), isView(path), OTHER.has(path)].filter(Boolean);
+    expect(kinds).toHaveLength(1);
+  });
+
+  it('lists no command as an exception that does not exist', () => {
+    for (const path of [...OTHER, ...NO_BUDGET, ...CLI_ONLY]) expect(byPath.has(path), path).toBe(true);
   });
 
   it.each(ALL.filter((leaf) => !NO_BUDGET.has(leaf.path)).map((leaf) => [leaf.path, leaf.command] as const))(

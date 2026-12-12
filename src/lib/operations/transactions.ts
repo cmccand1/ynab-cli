@@ -38,6 +38,8 @@ const IMPORT_ID_MAX_LENGTH = 36;
 /** Transactions per PATCH when approving in bulk */
 export const APPROVE_CHUNK_SIZE = 500;
 export const DEFAULT_TRANSFER_DAYS = 3;
+/** Ten years: far more than a transfer takes, and small enough that the window stays a real date range */
+export const MAX_TRANSFER_DAYS = 3650;
 
 function requireTransactionId(id: string): string {
   if (typeof id !== 'string' || id.trim() === '') {
@@ -448,14 +450,16 @@ export async function approveTransactions(o: TransactionApproveOptions) {
       serverKnowledge = result.server_knowledge;
     } catch (error) {
       if (applied.length === 0) throw error;
+      // The failure keeps its own status, so a rate limit still exits as one
+      const cause = describeError(error);
       throw new YnabCliError(
-        `Approved the first ${applied.length} of ${ids.length} transactions, then a request failed: ` +
-          describeError(error).detail,
-        502,
+        `Approved the first ${applied.length} of ${ids.length} transactions (the last one was ` +
+          `${applied[applied.length - 1]}), then a request failed: ${cause.detail}`,
+        cause.statusCode,
         {
           hint:
-            'Running the same command again is safe: approving an approved transaction changes nothing. ' +
-            'With --dry-run it lists every transaction ID in the order they are sent.',
+            'Running the same command again is safe: approving an approved transaction changes nothing.' +
+            (cause.hint ? ` ${cause.hint}` : ''),
         }
       );
     }
@@ -509,8 +513,8 @@ export interface FindTransfersOptions {
 export async function findTransfers(o: FindTransfersOptions) {
   const id = requireTransactionId(o.id);
   const days = o.days ?? DEFAULT_TRANSFER_DAYS;
-  if (!Number.isInteger(days) || days < 0) {
-    throw new YnabCliError(`Days must be a whole number of 0 or more (got ${days}).`, 400);
+  if (!Number.isInteger(days) || days < 0 || days > MAX_TRANSFER_DAYS) {
+    throw new YnabCliError(`Days must be a whole number from 0 to ${MAX_TRANSFER_DAYS} (got ${days}).`, 400);
   }
   const since = o.since !== undefined ? parseDate(o.since) : undefined;
 

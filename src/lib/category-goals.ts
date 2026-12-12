@@ -50,6 +50,8 @@ export type CategoryPatch = NonNullable<ynab.PatchCategoryWrapper['category']>;
 const EXAMPLE =
   'ynab categories update <category> --goal-target 15.99 --goal-frequency monthly --goal-target-date 2026-12-13';
 const CLEAR_EXAMPLE = 'ynab categories update <category> --clear-goal';
+const CREATE_EXAMPLE =
+  'ynab categories create --name <name> --group <group> --goal-target 15.99 --goal-frequency monthly';
 
 /** True when the update asks for a goal change (so the current goal has to be read first). */
 export function hasGoalOptions(o: GoalOptions): boolean {
@@ -76,8 +78,12 @@ const weeklyDateError = () =>
 /**
  * Check the goal inputs that can be judged without knowing the category. Call this before
  * the first request; buildGoalPatch repeats it and adds the checks against the current goal.
+ *
+ * `forCreate`: the category does not exist yet. It has no goal, so everything about a goal
+ * is known from the input alone: any goal input needs a goal target, and the target is
+ * above 0. The hints then show "categories create" instead of "categories update".
  */
-export function checkGoalInput(o: GoalOptions): void {
+export function checkGoalInput(o: GoalOptions, forCreate = false): void {
   if (o.clearGoal) {
     const others =
       o.goalTarget !== undefined ||
@@ -95,9 +101,12 @@ export function checkGoalInput(o: GoalOptions): void {
 
   if (o.goalTarget !== undefined) {
     // 0 is valid only for a credit card's Pay Off Balance by Date target; buildGoalPatch checks that
-    if (!(typeof o.goalTarget === 'number' && o.goalTarget >= 0)) {
+    const inRange = forCreate ? o.goalTarget > 0 : o.goalTarget >= 0;
+    if (!(typeof o.goalTarget === 'number' && inRange)) {
       throw new YnabCliError(`Goal target must be a number greater than 0 (got ${o.goalTarget}).`, 400, {
-        hint: `To remove the goal instead: ${CLEAR_EXAMPLE}`,
+        hint: forCreate
+          ? 'Leave the goal options out to create the category without a goal.'
+          : `To remove the goal instead: ${CLEAR_EXAMPLE}`,
       });
     }
     toMilliunits(o.goalTarget, 'Goal target');
@@ -113,9 +122,27 @@ export function checkGoalInput(o: GoalOptions): void {
   }
 
   const date = parseGoalDate(o.goalTargetDate);
+  if (forCreate && o.goalTarget === undefined) {
+    const given = [
+      o.goalFrequency !== undefined ? 'goal frequency' : '',
+      o.goalTargetDate !== undefined ? 'goal target date' : '',
+      o.goalMode !== undefined ? 'goal mode' : '',
+    ].filter((name) => name !== '');
+    if (given.length > 0) {
+      const one = given.length === 1;
+      throw new YnabCliError(
+        `A ${given.join(' and a ')} ${one ? 'needs' : 'need'} a goal target: ` +
+          `a new category has no goal to add ${one ? 'it' : 'them'} to.`,
+        400,
+        { hint: `Pass a goal target as well. Example: ${CREATE_EXAMPLE}` }
+      );
+    }
+  }
   if (o.goalFrequency === 'yearly' && !date) {
     throw new YnabCliError('A yearly goal needs a goal target date (the date it is next due).', 400, {
-      hint: 'Example: ynab categories update <category> --goal-frequency yearly --goal-target-date 2027-03-01',
+      hint: forCreate
+        ? 'Example: ynab categories create --name <name> --group <group> --goal-target 120 --goal-frequency yearly --goal-target-date 2027-03-01'
+        : 'Example: ynab categories update <category> --goal-frequency yearly --goal-target-date 2027-03-01',
     });
   }
   if (o.goalFrequency === 'weekly' && date) throw weeklyDateError();

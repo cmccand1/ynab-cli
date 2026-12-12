@@ -284,12 +284,26 @@ describe('ynab scheduled create', () => {
   });
 
   it('hands --payee-name to YNAB to match or create, without looking it up', async () => {
+    mock.createScheduledTransaction.mockResolvedValue(schedule({ payee_id: PAYEE_2, payee_name: 'Domain Registrar' }));
     await run('create', ...basics, '--payee-name', ' Domain Registrar ');
     expect(mock.getPayees).not.toHaveBeenCalled();
     expect(mock.createScheduledTransaction.mock.lastCall![0].scheduled_transaction).toMatchObject({
       payee_id: null,
       payee_name: 'Domain Registrar',
     });
+    expect(out).toHaveBeenCalledWith(expect.objectContaining({ payee_name: 'Domain Registrar' }));
+  });
+
+  it('fails loudly, naming the new schedule, when YNAB creates it without the payee that was named', async () => {
+    mock.createScheduledTransaction.mockResolvedValue(schedule({ payee_id: null, payee_name: null }));
+    const error = await expectCliError(() => run('create', ...basics, '--payee-name', 'Domain Registrar'), 502);
+    expect(error.detail).toBe(
+      `YNAB created scheduled transaction ${SCHEDULED} but did not apply all of it: the payee is missing instead ` +
+        'of "Domain Registrar". Everything else that was passed is saved.'
+    );
+    expect(error.hint).toContain('Do not create it again');
+    expect(error.hint).toContain(`ynab scheduled update ${SCHEDULED}`);
+    expect(out).not.toHaveBeenCalled();
   });
 
   it('refuses --payee together with --payee-name before any request', async () => {
@@ -626,6 +640,20 @@ describe('ynab scheduled delete', () => {
     expect(error.detail).toContain(`${SCHEDULED} was not deleted: Too many requests.`);
     expect(error.detail).toContain('moved from 2025-05-15 to 2026-07-15');
     expect(error.hint).toContain('Deleting it again is safe');
+  });
+
+  it('says the delete was never sent when YNAB refuses the date reset that has to come first', async () => {
+    mock.getScheduledTransaction.mockResolvedValue(old);
+    mock.updateScheduledTransaction.mockRejectedValue({
+      error: { id: '400', name: 'bad_request', detail: 'date must be in the future.' },
+    });
+    const error = await expectCliError(() => run('delete', SCHEDULED, '--yes'), 400);
+    expect(error.detail).toBe(
+      `Scheduled transaction ${SCHEDULED} was not deleted: moving its first date to 2026-07-15, which has to ` +
+        'come first, was refused: date must be in the future. Nothing changed.'
+    );
+    expect(mock.deleteScheduledTransaction).not.toHaveBeenCalled();
+    expect(out).not.toHaveBeenCalled();
   });
 
   it('passes a failed delete through untouched when nothing was changed first', async () => {

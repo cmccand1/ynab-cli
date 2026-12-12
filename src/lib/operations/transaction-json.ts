@@ -135,26 +135,38 @@ function asItems(data: unknown, name: string, example: string): Record<string, u
   return data as Record<string, unknown>[];
 }
 
-function unknownField(where: string, key: string, allowed: readonly string[], hints: Record<string, string>): never {
+function unknownField(
+  where: string,
+  key: string,
+  allowed: readonly string[],
+  hints: Record<string, string>,
+  alsoAllowed: readonly string[]
+): never {
   if (Object.hasOwn(hints, key)) invalid(`${where} has "${key}", which cannot be set here.`, hints[key]);
   // accountId, account, flagColor: the flag or parameter spelling of an API field
   const snake = key.replace(/([A-Z])/g, '_$1').toLowerCase();
-  const meant = [snake, `${snake}_id`].find((candidate) => candidate !== key && allowed.includes(candidate));
+  const listed = [...allowed, ...alsoAllowed];
+  const meant = [snake, `${snake}_id`].find((candidate) => candidate !== key && listed.includes(candidate));
   return invalid(
     `${where} has an unknown field "${key}".`,
-    `${meant ? `Did you mean "${meant}"? ` : ''}Allowed fields: ${allowed.join(', ')}.`
+    `${meant ? `Did you mean "${meant}"? ` : ''}Allowed fields: ${listed.join(', ')}.`
   );
 }
 
-/** Check every field of one item; returns the fields present, validated and normalized. */
+/**
+ * Check every field of one item; returns the fields present, validated and normalized.
+ * `alsoAllowed` names fields the caller has already taken out of the item and reads itself:
+ * they belong in the list an error shows.
+ */
 function readFields(
   item: Record<string, unknown>,
   where: string,
   allowed: readonly string[],
-  hints: Record<string, string> = {}
+  hints: Record<string, string> = {},
+  alsoAllowed: readonly string[] = []
 ): Record<string, unknown> {
   for (const key of Object.keys(item)) {
-    if (!allowed.includes(key)) unknownField(where, key, allowed, hints);
+    if (!allowed.includes(key)) unknownField(where, key, allowed, hints, alsoAllowed);
   }
   const fields: Record<string, unknown> = {};
   for (const key of allowed) {
@@ -250,9 +262,15 @@ export function validateBatchCreates(data: unknown): NewTransaction[] {
     const { subtransactions: lines, ...given } = Object.fromEntries(
       Object.entries(item).filter(([key, value]) => !(key === 'import_id' && value === null))
     );
-    const fields = readFields(given, where, CREATE_FIELDS, {
-      id: 'YNAB assigns the ID of a new transaction. To change existing transactions use "ynab transactions batch-update".',
-    });
+    const fields = readFields(
+      given,
+      where,
+      CREATE_FIELDS,
+      {
+        id: 'YNAB assigns the ID of a new transaction. To change existing transactions use "ynab transactions batch-update".',
+      },
+      ['subtransactions']
+    );
     requireFields(fields, where, ['account_id', 'date', 'amount']);
     if (lines === undefined) return fields as NewTransaction;
 

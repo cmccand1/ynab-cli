@@ -27,6 +27,7 @@ src/program.ts                  Builds the Commander tree; usage errors as JSON;
 src/commands/<resource>.ts      Commander wiring only: flags -> operation -> outputJson
 src/mcp/tools/<resource>.ts     MCP ToolDefinition[]: zod params -> the SAME operation
 src/mcp/server.ts               TOOLS (every tool), search_tools, the stdio server
+src/mcp/registry.ts             runTool: strict argument check, result and error shape, tool hints
 src/lib/operations/<resource>.ts  One function per operation: validate, call client, return data
 src/lib/api-client.ts           YnabClient: the only code that calls the ynab SDK
 ```
@@ -40,7 +41,7 @@ Shared building blocks in `src/lib/`:
 - **resolve.ts**: `resolveAccountId`, `resolveCategoryId`, `resolveCategoryGroupId`, `resolvePayeeId` (ID, or exact name looked up).
 - **list.ts**: `validateListOptions`, `shapeList`, `shapeItem`, `onlyActive`.
 - **dry-run.ts**: `planRequest`, `dryRunResult`.
-- **dates.ts**: `parseDate` (strict `YYYY-MM-DD`), `parseMonth` (`YYYY-MM`, `YYYY-MM-DD`, `current`).
+- **dates.ts**: `parseDate` (strict `YYYY-MM-DD`), `parseMonth` (`YYYY-MM`, `YYYY-MM-DD`, `current`), `currentMonth` (the UTC month, which is what YNAB means by `current`; never the local one).
 - **input.ts**: `readJsonInput` (inline JSON, `@file`, `-` for stdin).
 - **errors.ts**: `YnabCliError(detail, statusCode, { hint })`, `describeError`, exit codes.
 - **output.ts**: `outputJson` (converts amounts), `outputError`; `raw()` in utils.ts marks a value that must print unconverted.
@@ -51,7 +52,7 @@ Shared building blocks in `src/lib/`:
 
 ## Conventions
 
-`src/conventions.test.ts` checks these against the real command tree and MCP tool list; a command that breaks one fails there.
+`src/conventions.test.ts` checks these against the real command tree and MCP tool list; a command that breaks one fails there. It tells writes, lists and views apart by the command's name, so a command with a new kind of name must be added to one of those rules or to its `OTHER` list (the test fails until it is).
 
 1. **Flags**: one spelling per concept. `--account`, `--category`, `--group`, `--payee`, `--budget` take an ID or an exact name; no `-id` suffixes. Old spellings stay as hidden `deprecatedOption`s. The same long flag has the same value placeholder everywhere.
 2. **Required inputs** use `requiredOption`; enumerations use `Option.choices()` from a shared constant (and `z.enum` of the same constant in MCP). The operation validates too, because MCP callers skip Commander.
@@ -65,7 +66,8 @@ Shared building blocks in `src/lib/`:
 10. **JSON options** (`--transactions`, `--splits`, `--data`) accept inline JSON, `@file` or `-`.
 11. **Errors** go to stderr as `{"error": {"name", "detail", "statusCode", "hint"}}`; stdout holds only results. Exit codes: 0 ok, 1 error, 2 invalid usage or input (400/422), 3 not authenticated (401/403), 4 not found (404), 5 conflict or failed check (409), 6 rate limited (429).
 12. **Help**: a plain one or two sentence description, and examples through `addExamples` only.
-13. **MCP**: one tool per command (`cli: '<resource> <verb>'`), whose parameters are the command's arguments and visible options in camelCase, minus `--yes`.
+13. **MCP**: one tool per command (`cli: '<resource> <verb>'`), whose parameters are the command's arguments and visible options in camelCase, minus `--yes`. Arguments are checked by `parseToolArguments` (registry.ts) against the tool's params as a strict schema, not by the SDK: an unknown parameter is a 400 in the same error object, with the nearest name in the hint, and nothing is sent.
+14. **Names** are compared ignoring case and outer spaces, both when a name is looked up (resolve.ts) and when a create refuses a duplicate.
 
 ## Adding a Command
 
@@ -89,7 +91,8 @@ Tests run on Vitest: `bun run test [files] [-t name]`. `bun test` (Bun's own run
 - Command tests mock `../lib/api-client.js` and `../lib/output.js` and drive the Commander command.
 - Parity tests (`src/lib/operations/*.parity.test.ts`) use the real client and the real SDK with a fake `fetch` (`withFakeApi` in `src/test-support/fake-api.ts`) and assert that a dry run's requests equal the real run's writes.
 - `src/conventions.test.ts` enforces the conventions; `src/docs.test.ts` fails when the README reference is stale.
-- `YNAB_API_URL` points the client at another base URL (a local stand-in for the API when trying the CLI end to end).
+- `YNAB_API_URL` points the client at another base URL (a local stand-in for the API when trying the CLI end to end). `vitest.config.ts` clears it for the tests, so an exported value does not reach them.
+- `src/program.test.ts` runs whole command lines through `createProgram()`: what the root options and the leaf options each take, and what `help` prints.
 
 ## API Limitations
 

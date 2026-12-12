@@ -5,7 +5,7 @@ import { dryRunResult, planRequest, type PlannedRequest } from '../dry-run.js';
 import { describeError, YnabCliError } from '../errors.js';
 import { onlyActive, shapeItem, shapeList, validateListOptions, type ListOutputOptions } from '../list.js';
 import { resolveAccountId } from '../resolve.js';
-import { milliunitsToAmount, raw, type Raw } from '../utils.js';
+import { milliunitsToAmount } from '../utils.js';
 import { listTransactions, type TransactionListOptions } from './transaction-list.js';
 import { toMilliunits } from './write-fields.js';
 
@@ -69,6 +69,7 @@ export async function listAccounts(o: { budget?: string; active?: boolean } & Li
 }
 
 export async function viewAccount(o: { account: string; budget?: string; fields?: string }) {
+  validateListOptions({ fields: o.fields });
   const id = await resolveAccountId(o.account, o.budget);
   return shapeItem(await client.getAccount(id, o.budget), o.fields);
 }
@@ -135,15 +136,6 @@ export interface AccountReconcileOptions {
   dryRun?: boolean;
 }
 
-/**
- * outputJson converts amounts by key name and does not know `statement_balance`
- * (isAmountField in utils.ts), so this one value is converted here. raw() keeps it from
- * being converted a second time if the converter learns the key.
- */
-function statementBalance(milliunits: number): Raw {
-  return raw(milliunitsToAmount(milliunits));
-}
-
 /** The Ready to Assign category, which a balance adjustment is recorded against. */
 async function findReadyToAssignId(budget?: string): Promise<string> {
   const { category_groups } = await client.getCategories(budget);
@@ -190,21 +182,20 @@ function stoppedPartWay(
 /**
  * Reconcile an account against its real cleared balance: when YNAB's cleared balance equals
  * it (or the difference is recorded as an adjustment), mark every cleared transaction
- * reconciled. Amounts in the result are milliunits, converted on output like any other
- * (statement_balance is the exception, see statementBalance); difference = statement - cleared.
+ * reconciled. Amounts in the result are milliunits, converted on output like any other;
+ * difference = statement - cleared.
  */
 export async function reconcileAccount(o: AccountReconcileOptions) {
   const statement = toMilliunits(o.balance, 'Balance');
 
   const accountId = await resolveAccountId(o.account, o.budget);
   const account = await client.getAccount(accountId, o.budget);
-  const { transactions } = await client.getTransactionsByAccount(accountId, { budgetId: o.budget });
 
   const difference = statement - account.cleared_balance;
   const summary = {
     account_id: accountId,
     account_name: account.name,
-    statement_balance: statementBalance(statement),
+    statement_balance: statement,
     cleared_balance: account.cleared_balance,
     difference_amount: difference,
   };
@@ -227,6 +218,9 @@ export async function reconcileAccount(o: AccountReconcileOptions) {
     );
   }
 
+  // Read only now: a balance that does not match is known from the account alone, and the
+  // whole history of an account is the most expensive request this command makes
+  const { transactions } = await client.getTransactionsByAccount(accountId, { budgetId: o.budget });
   const ids = transactions.filter((t) => !t.deleted && t.cleared === 'cleared').map((t) => t.id);
 
   // All reads and checks come before the first write

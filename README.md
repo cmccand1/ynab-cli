@@ -40,6 +40,8 @@ ynab auth logout
 export YNAB_API_KEY=<token>         # used when no token is in the keychain
 ```
 
+When a person runs a command at a terminal with the token in `YNAB_API_KEY`, a short note about the keychain is printed to stderr once. It is never printed when stderr is not a terminal, so a script or an agent that captures stderr sees JSON only.
+
 Pick the budget once, or per command:
 
 ```bash
@@ -48,7 +50,7 @@ ynab budgets set-default "Household"        # ID or name
 ynab accounts list --budget "Side Business" # overrides the default
 ```
 
-The budget is taken from `--budget`, then from `ynab budgets set-default`, then from `YNAB_BUDGET_ID`.
+The budget is taken from `--budget`, then from `ynab budgets set-default`, then from `YNAB_BUDGET_ID`. Where the config file cannot be created (a read-only home directory, a container), there is simply no stored default, and `--budget` or `YNAB_BUDGET_ID` decides.
 
 ## Conventions
 
@@ -60,9 +62,9 @@ These hold for every command. `ynab --help` prints the same list, and each comma
 | **Errors** | One JSON document on stderr, nothing on stdout: `{"error": {"name", "detail", "statusCode", "hint"}}`. `hint` says what to run or change. |
 | **Exit codes** | `0` ok, `2` invalid usage or input, `3` not authenticated, `4` not found, `5` conflict or failed check, `6` rate limited, `1` anything else (no network, not supported by the API, a YNAB server error); the error's `statusCode` says which. |
 | **Amounts** | Currency units in and out (`12.34`), negative for an outflow. Never YNAB's milliunits, except in `ynab api` and inside `--dry-run` request bodies, which show exactly what goes over the wire. |
-| **Dates** | `YYYY-MM-DD`, checked strictly. Months are `YYYY-MM` or `current`. |
+| **Dates** | `YYYY-MM-DD`, checked strictly. Months are `YYYY-MM` or `current` (the month it is in UTC, which is how YNAB counts it). |
 | **Names** | Budgets, accounts, categories, category groups and payees are given by ID or by exact name: `--account Checking`, `--category "Dining Out"`. An ambiguous name is an error that lists the IDs. |
-| **Lists** | A JSON array. `--fields id,name` keeps only those fields, `--limit 20` caps the rows, `--active` leaves out deleted, closed and hidden rows. With `--last-knowledge <n>` (a delta request) the result is `{"<rows>": [...], "server_knowledge": n}`. |
+| **Lists** | A JSON array. `--fields id,name` keeps only those fields, `--limit 20` caps the rows, `--active` leaves out deleted, closed and hidden rows. With `--last-knowledge <n>` (a delta request, which cannot take `--limit`) the result is `{"<rows>": [...], "server_knowledge": n}`; a delta reports deletions as rows with `deleted: true`, which `--active` would drop. |
 | **Writes** | Return what was written. Every write takes `--dry-run`, which returns the exact requests it would send and writes nothing. Deletes need `--yes`. Nothing prompts. |
 | **Clearing** | On an update, an empty string clears a value: `--memo ""`, `--category ""`, `--flag-color ""`. |
 | **JSON input** | Options that take JSON (`--transactions`, `--splits`, `--data`) accept inline JSON, `@file.json`, or `-` for stdin. |
@@ -200,7 +202,7 @@ List, search, summarize, create, update, split, approve and delete transactions
 | `ynab transactions delete <id>` | `delete_transaction` | Delete one transaction. This cannot be undone |
 | `ynab transactions import` |  | Not supported by the YNAB API any more: always fails, because linked accounts import on their own and there is nothing to trigger |
 | `ynab transactions split <id> --splits <json>` | `split_transaction` | Split one transaction into lines (subtransactions), each with its own amount and category. The line amounts must add up to the transaction amount; a transaction that is already split can only be replaced by a new one, which the force option allows |
-| `ynab transactions batch-update --transactions <json>` | `batch_update_transactions` | Update many transactions in one request. Each item names a transaction by id (or import_id) and carries only the fields to change, under YNAB's field names, with IDs rather than names and amounts in currency units |
+| `ynab transactions batch-update --transactions <json>` | `batch_update_transactions` | Update many transactions in one request. Each item names a transaction by id (or import_id) and carries only the fields to change, under YNAB's field names, with IDs rather than names and amounts in currency units. YNAB does not change the date, amount or category of a split transaction |
 | `ynab transactions batch-create --transactions <json>` | `batch_create_transactions` | Create many transactions in one request. Each item uses YNAB's field names (account_id, date, amount, ...), with IDs rather than names and amounts in currency units |
 | `ynab transactions approve [ids...]` | `approve_transactions` | Approve unapproved transactions in bulk: the IDs given, those matching the filters, or every unapproved transaction in the budget |
 | `ynab transactions search` | `search_transactions` | Find transactions whose memo or payee name contains a text, or whose amount is exactly a value; the other filters narrow the search further. Without a date filter the whole history of the budget is searched |
@@ -273,7 +275,7 @@ Money moved between categories, as YNAB records it when you assign or move money
 ynab mcp
 ```
 
-runs the same operations as a Model Context Protocol server over stdio. Each tool in the table above takes the same inputs as its command (flag and argument names in camelCase: `--last-knowledge` is `lastKnowledge`), validates them the same way, and returns the same JSON; errors use the same `{"error": {...}}` object. Tools carry read-only and destructive hints so a host can ask for approval where it matters, which is why there is no `yes` parameter. `search_tools` finds tools by regular expression.
+runs the same operations as a Model Context Protocol server over stdio. Each tool in the table above takes the same inputs as its command (flag and argument names in camelCase: `--last-knowledge` is `lastKnowledge`), validates them the same way, and returns the same JSON; errors use the same `{"error": {...}}` object. A parameter the tool does not have (a misspelled `dry_run`, an old name such as `budgetId`) is refused before anything is sent, with the name that was probably meant in the hint, as an unknown flag is on the command line. Tools carry read-only and destructive hints so a host can ask for approval where it matters, which is why there is no `yes` parameter. `search_tools` finds tools by regular expression.
 
 Commands without a tool: `auth login` and `auth logout` (a tool call should not handle the token), the three default-budget commands (local CLI configuration; pass `budget` instead), and `categories hide` / `categories unhide` and `transactions import` (they only explain an API gap).
 

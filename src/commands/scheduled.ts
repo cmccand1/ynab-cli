@@ -92,7 +92,7 @@ export function createScheduledCommand(): Command {
   addExamples(list, [
     'ynab scheduled list --fields id,date_next,frequency,amount,payee_name',
     'ynab scheduled list --limit 20',
-    'ynab scheduled list --last-knowledge 1234 --active',
+    'ynab scheduled list --last-knowledge 1234',
   ]);
   list.action(
     withErrorHandling(async (options: { budget?: string; active?: boolean } & ListOutputOptions) => {

@@ -77,6 +77,17 @@ export async function fetchTransactions(
   if (since && until && since > until) {
     throw new YnabCliError(`The since date ${since} is after the until date ${until}, so nothing can match.`, 400);
   }
+  if (month !== undefined) {
+    // The same contradiction, given as a month and a date outside it
+    const range = monthRange(month);
+    const name = range.since.slice(0, 7);
+    if (since && since > range.until) {
+      throw new YnabCliError(`The since date ${since} is after the month ${name} ends, so nothing can match.`, 400);
+    }
+    if (until && until < range.since) {
+      throw new YnabCliError(`The until date ${until} is before the month ${name} starts, so nothing can match.`, 400);
+    }
+  }
 
   const cleared = filters.cleared ?? filters.status;
   if (cleared !== undefined) parseStatusFilter(cleared);

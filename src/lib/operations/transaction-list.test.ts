@@ -152,6 +152,8 @@ describe('fetchTransactions: bad input fails before any request', () => {
     ['a date in another format', { until: '11/30/2026' }],
     ['a bad month', { month: 'November' }],
     ['since after until', { since: '2026-12-01', until: '2026-11-01' }],
+    ['a since date after the month', { month: '2026-11', since: '2026-12-01' }],
+    ['an until date before the month', { month: '2026-11', until: '2026-10-31', account: ACCOUNT }],
     ['an unknown cleared status', { cleared: 'pending' }],
     ['an approved value that is not a boolean', { approved: 'yes' }],
     ['an unknown type', { type: 'pending' }],
@@ -160,6 +162,24 @@ describe('fetchTransactions: bad input fails before any request', () => {
   ])('%s', async (_what, filters) => {
     await expect(fetchTransactions(filters)).rejects.toMatchObject({ statusCode: 400 });
     noRequest();
+  });
+});
+
+describe('fetchTransactions: a month and a date that cannot both hold', () => {
+  it('says which date falls outside which month', async () => {
+    await expect(fetchTransactions({ month: '2026-11', since: '2026-12-01' })).rejects.toMatchObject({
+      message: 'The since date 2026-12-01 is after the month 2026-11 ends, so nothing can match.',
+    });
+    await expect(fetchTransactions({ month: '2026-11-01', until: '2026-10-31' })).rejects.toMatchObject({
+      message: 'The until date 2026-10-31 is before the month 2026-11 starts, so nothing can match.',
+    });
+    noRequest();
+  });
+
+  it('still accepts dates on the edges of the month', async () => {
+    await fetchTransactions({ account: ACCOUNT, month: '2026-11', since: '2026-11-30', until: '2026-11-30' });
+    await fetchTransactions({ account: ACCOUNT, month: '2026-11', since: '2026-10-01', until: '2026-11-01' });
+    expect(mocked.getTransactionsByAccount).toHaveBeenCalledTimes(2);
   });
 });
 

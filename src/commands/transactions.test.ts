@@ -361,6 +361,14 @@ describe('ynab transactions batch-create and batch-update', () => {
     expect(err.mock.calls[0][0].hint).toContain('ynab transactions split');
   });
 
+  it('names subtransactions among the allowed fields when a batch-create field is unknown', async () => {
+    const item = { account_id: ACCOUNT, date: '2026-03-01', amount: -5, splits: [] };
+    await expectCliError(() => run('batch-create', '--transactions', JSON.stringify([item])), 400);
+    expect(err.mock.calls[0][0].detail).toBe('transactions[0] has an unknown field "splits".');
+    expect(err.mock.calls[0][0].hint).toMatch(/Allowed fields: .*\bimport_id\b.*\bsubtransactions\b/);
+    expect(mock.createTransactions).not.toHaveBeenCalled();
+  });
+
   it('batch-update reports what YNAB saved', async () => {
     await run('batch-update', '--transactions', JSON.stringify([{ id: TRANSACTION, approved: true }]));
     expect(out).toHaveBeenCalledWith({ updated: 1, transaction_ids: [TRANSACTION], server_knowledge: 8 });
@@ -396,6 +404,51 @@ describe('ynab transactions approve', () => {
     await run('approve', '--account', ACCOUNT, '--until', '2026-03-31', '--dry-run');
     expect(mock.updateTransactions).not.toHaveBeenCalled();
     expect(out).toHaveBeenCalledWith(expect.objectContaining({ dry_run: true, approved: 1, transaction_ids: [TRANSACTION] }));
+  });
+});
+
+describe('ynab transactions approve: a failure part of the way through', () => {
+  const many = Array.from({ length: 501 }, (_, i) => ({ ...transaction, id: `tx-${i}` }));
+  const rateLimited = { error: { id: '429', name: 'too_many_requests', detail: 'Too many requests' } };
+
+  beforeEach(() => {
+    mock.getTransactions.mockResolvedValue({ transactions: many, server_knowledge: 3 });
+  });
+
+  it('keeps the status of the request that failed, and names the last transaction approved', async () => {
+    mock.updateTransactions
+      .mockImplementationOnce(async (body: { transactions: { id: string }[] }) => ({
+        transaction_ids: body.transactions.map((t) => t.id),
+        server_knowledge: 8,
+      }))
+      .mockRejectedValueOnce(rateLimited);
+    await expectCliError(() => run('approve', '--all'), 429);
+    const error = err.mock.calls[0][0];
+    expect(error.detail).toBe(
+      'Approved the first 500 of 501 transactions (the last one was tx-499), then a request failed: Too many requests'
+    );
+    expect(error.hint).toContain('Running the same command again is safe');
+    expect(error.hint).toContain('200 requests per hour');
+    expect(out).not.toHaveBeenCalled();
+  });
+
+  it('passes the failure through untouched when nothing was approved yet', async () => {
+    mock.updateTransactions.mockReset().mockRejectedValue(rateLimited);
+    await expectCliError(() => run('approve', '--all'), 429);
+    expect(err.mock.calls[0][0].detail).toBe('Too many requests');
+  });
+});
+
+describe('ynab transactions find-transfers: the day window', () => {
+  it('takes 0 to 3650 days and refuses more, on the command line and over MCP, before any request', async () => {
+    expect(await usageErrorCode('find-transfers', TRANSACTION, '--days', '3651')).toBe('commander.invalidArgument');
+    expect(await usageErrorCode('find-transfers', TRANSACTION, '--days', '-1')).toBe('commander.invalidArgument');
+    await expect(tool('find_transfer_candidates').run({ id: TRANSACTION, days: 1e9 })).rejects.toMatchObject({
+      statusCode: 400,
+      message: 'Days must be a whole number from 0 to 3650 (got 1000000000).',
+    });
+    expect(mock.getTransaction).not.toHaveBeenCalled();
+    expect(mock.getTransactions).not.toHaveBeenCalled();
   });
 });
 

@@ -165,6 +165,27 @@ describe('ynab accounts view', () => {
     expect(err.mock.calls[0][0].hint).toContain('ynab accounts list');
     expect(mock.getAccount).not.toHaveBeenCalled();
   });
+
+  it('finds an account whose name YNAB stores with surrounding whitespace, under either spelling', async () => {
+    mock.getAccounts.mockResolvedValue({
+      accounts: [{ id: ACCOUNT, name: 'Cash ', type: 'cash', closed: false, deleted: false }],
+    });
+    mock.getAccount.mockResolvedValue(checking);
+    for (const spelling of ['Cash', 'Cash ', ' cash']) {
+      await run('view', spelling);
+      expect(mock.getAccount).toHaveBeenLastCalledWith(ACCOUNT, undefined);
+    }
+  });
+
+  it('refuses an empty --fields before any request, from the CLI and the MCP tool alike', async () => {
+    for (const fields of ['', ',']) {
+      await expectCliError(() => run('view', 'Checking', '--fields', fields), 400);
+      expect(err.mock.lastCall![0].detail).toContain('--fields is empty');
+    }
+    await expect(tool('get_account').run({ account: 'Checking', fields: '' })).rejects.toMatchObject({ statusCode: 400 });
+    expect(mock.getAccounts).not.toHaveBeenCalled();
+    expect(mock.getAccount).not.toHaveBeenCalled();
+  });
 });
 
 describe('ynab accounts create', () => {
@@ -380,6 +401,8 @@ describe('ynab accounts reconcile', () => {
     expect(error.hint).toContain(`ynab accounts transactions ${ACCOUNT}`);
     expect(mock.updateTransactions).not.toHaveBeenCalled();
     expect(mock.createTransaction).not.toHaveBeenCalled();
+    // The mismatch is known from the account alone: the account's history is not downloaded for it
+    expect(mock.getTransactionsByAccount).not.toHaveBeenCalled();
   });
 
   it('writes nothing on --dry-run and shows the request', async () => {
@@ -420,6 +443,7 @@ describe('ynab accounts reconcile', () => {
       would_fail: true,
     });
     expect(mock.updateTransactions).not.toHaveBeenCalled();
+    expect(mock.getTransactionsByAccount).not.toHaveBeenCalled();
   });
 
   it('records the difference as an adjustment with --adjust, before marking anything', async () => {

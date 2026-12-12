@@ -34,7 +34,7 @@ export const TX_HELP = {
   batchUpdate:
     'Update many transactions in one request. Each item names a transaction by id (or import_id) and ' +
     'carries only the fields to change, under YNAB\'s field names, with IDs rather than names and ' +
-    'amounts in currency units',
+    'amounts in currency units. YNAB does not change the date, amount or category of a split transaction',
   batchCreate:
     'Create many transactions in one request. Each item uses YNAB\'s field names (account_id, date, ' +
     'amount, ...), with IDs rather than names and amounts in currency units',
@@ -107,6 +107,6 @@ export const TX_HELP = {
 
   top: 'Keep the largest payees and categories up to this number; the rest are added up as "(other)"',
 
-  days: 'Largest date difference, in days, between the transaction and a candidate',
+  days: 'Largest date difference, in days, between the transaction and a candidate (0 to 3650)',
   findSince: 'Only candidates on or after this date (YYYY-MM-DD). It narrows the window of days; it cannot widen it',
 } as const;

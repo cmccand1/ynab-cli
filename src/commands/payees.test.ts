@@ -65,6 +65,21 @@ describe('ynab payees list', () => {
     expect(out).toHaveBeenLastCalledWith([{ id: PAYEE, name: 'Corner Cafe' }]);
   });
 
+  it('leaves hidden payees out with --active, as it does closed accounts and hidden categories', async () => {
+    mock.getPayees.mockResolvedValue({
+      payees: [
+        { id: PAYEE, name: 'Corner Cafe', deleted: false, hidden: false },
+        { id: PAYEE_2, name: 'Old Cafe', deleted: false, hidden: true },
+      ],
+      server_knowledge: 9,
+    });
+    await run('list', '--active', '--fields', 'name');
+    expect(out).toHaveBeenLastCalledWith([{ name: 'Corner Cafe' }]);
+    await run('list', '--fields', 'name');
+    expect(out).toHaveBeenLastCalledWith([{ name: 'Corner Cafe' }, { name: 'Old Cafe' }]);
+    expect(await tool('list_payees').run({ active: true, fields: 'name' })).toEqual([{ name: 'Corner Cafe' }]);
+  });
+
   it('wraps the rows with server_knowledge on a delta request', async () => {
     await run('list', '--last-knowledge', '5');
     expect(mock.getPayees).toHaveBeenCalledWith(undefined, 5);
@@ -97,6 +112,17 @@ describe('ynab payees view', () => {
   it('fails with not-found and a pointer to the list command for an unknown name', async () => {
     await expectCliError(() => run('view', 'Nobody'), 404);
     expect(err.mock.calls[0][0].hint).toContain('ynab payees list');
+  });
+
+  it('refuses an empty --fields before any request, for a payee and for a location', async () => {
+    for (const fields of ['', ',']) {
+      await expectCliError(() => run('view', 'Corner Cafe', '--fields', fields), 400);
+      await expectCliError(() => run('location', 'l1', '--fields', fields), 400);
+    }
+    expect(err.mock.lastCall![0].detail).toContain('--fields is empty');
+    expect(mock.getPayees).not.toHaveBeenCalled();
+    expect(mock.getPayee).not.toHaveBeenCalled();
+    expect(mock.getPayeeLocation).not.toHaveBeenCalled();
   });
 });
 

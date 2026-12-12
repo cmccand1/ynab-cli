@@ -134,7 +134,7 @@ function requireGroup(value: string): string {
  */
 async function findGroup(groups: Group[], wanted: string, budget?: string): Promise<Group> {
   const live = groups.filter((g) => !g.deleted);
-  const exact = isId(wanted) ? [] : live.filter((g) => g.name === wanted);
+  const exact = isId(wanted) ? [] : live.filter((g) => g.name.trim() === wanted);
   const id = exact.length === 1 ? exact[0].id : await resolveCategoryGroupId(wanted, budget);
   const group = live.find((g) => g.id.toLowerCase() === id.toLowerCase());
   if (!group) {
@@ -145,9 +145,12 @@ async function findGroup(groups: Group[], wanted: string, budget?: string): Prom
   return group;
 }
 
+/** Names are looked up ignoring case and outer spaces, so that is how two names are the same. */
+const sameName = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
+
 /** Group names are how groups are referred to, so two live groups may not share one. */
 function refuseDuplicateGroupName(groups: Group[], name: string, exceptId?: string): void {
-  const existing = groups.find((g) => !g.deleted && g.name === name && g.id !== exceptId);
+  const existing = groups.find((g) => !g.deleted && sameName(g.name, name) && g.id !== exceptId);
   if (existing) {
     throw new YnabCliError(`A category group named "${existing.name}" already exists (ID ${existing.id}).`, 409, {
       hint: 'Pick another name, or use the existing group.',
@@ -187,11 +190,12 @@ export async function createCategory(o: CategoryCreateOptions) {
     goalTargetDate: o.goalTargetDate,
     goalMode: o.goalMode,
   };
-  checkGoalInput(goalInput);
+  // A new category has no goal, so its goal input is judged in full before the first request
+  checkGoalInput(goalInput, true);
 
   const { category_groups } = await client.getCategories(o.budget);
   const group = await findGroup(category_groups, wantedGroup, o.budget);
-  const existing = group.categories.find((c) => !c.deleted && c.name === name);
+  const existing = group.categories.find((c) => !c.deleted && sameName(c.name, name));
   if (existing) {
     throw new YnabCliError(
       `A category named "${existing.name}" already exists in "${group.name}" (ID ${existing.id}).`,

@@ -263,19 +263,47 @@ describe('ynab categories create', () => {
     expect(error.hint).toContain('Do not create it again');
   });
 
-  it('refuses goal input that cannot work before any request', async () => {
-    await expectCliError(() => run('create', '--name', 'X', '--group', GROUP_2, '--goal-frequency', 'yearly'), 400);
-    await expectCliError(
-      () => run('create', '--name', 'X', '--group', GROUP_2, '--goal-target-date', '2027-01-01'),
+  it('refuses goal input that cannot work before any request, in words about creating', async () => {
+    const create = (...goal: string[]) => () => run('create', '--name', 'X', '--group', GROUP_2, ...goal);
+
+    const noTarget = await expectCliError(create('--goal-frequency', 'monthly'), 400);
+    expect(noTarget.detail).toBe('A goal frequency needs a goal target: a new category has no goal to add it to.');
+    expect(noTarget.hint).toContain('ynab categories create --name <name> --group <group> --goal-target 15.99');
+
+    const two = await expectCliError(create('--goal-target-date', '2027-01-01', '--goal-mode', 'refill'), 400);
+    expect(two.detail).toBe('A goal target date and a goal mode need a goal target: a new category has no goal to add them to.');
+
+    const zero = await expectCliError(create('--goal-target', '0'), 400);
+    expect(zero.detail).toBe('Goal target must be a number greater than 0 (got 0).');
+    expect(zero.hint).toBe('Leave the goal options out to create the category without a goal.');
+
+    const yearly = await expectCliError(create('--goal-target', '120', '--goal-frequency', 'yearly'), 400);
+    expect(yearly.hint).toContain('ynab categories create');
+
+    // None of these hints sends the caller to "categories update" for a category that does not exist
+    for (const error of [noTarget, two, zero, yearly]) expect(error.hint).not.toContain('categories update');
+    expect(mock.getCategories).not.toHaveBeenCalled();
+    expect(mock.createCategory).not.toHaveBeenCalled();
+  });
+
+  it('reports invalid goal input rather than a duplicate name, since the input alone is wrong', async () => {
+    const error = await expectCliError(
+      () => run('create', '--name', 'Groceries', '--group', 'Everyday', '--goal-target', '0'),
       400
     );
-    await expectCliError(() => run('create', '--name', 'X', '--group', GROUP_2, '--goal-target', '0'), 400);
-    expect(mock.createCategory).not.toHaveBeenCalled();
+    expect(error.detail).toContain('Goal target');
+    expect(mock.getCategories).not.toHaveBeenCalled();
   });
 
   it('refuses a duplicate name in the same group', async () => {
     const error = await expectCliError(() => run('create', '--name', 'Groceries', '--group', 'Everyday'), 409);
     expect(error.detail).toContain(CATEGORY);
+    expect(mock.createCategory).not.toHaveBeenCalled();
+  });
+
+  it('counts a name that differs only in case as a duplicate, because names are looked up ignoring case', async () => {
+    const error = await expectCliError(() => run('create', '--name', ' groceries ', '--group', 'Everyday'), 409);
+    expect(error.detail).toContain('"Groceries" already exists');
     expect(mock.createCategory).not.toHaveBeenCalled();
   });
 
@@ -329,9 +357,11 @@ describe('ynab categories create-group', () => {
     expect(out).toHaveBeenCalledWith({ id: GROUP_2, name: 'Streaming' });
   });
 
-  it('refuses a duplicate name', async () => {
+  it('refuses a duplicate name, also one that differs only in case', async () => {
     const error = await expectCliError(() => run('create-group', '--name', 'Everyday'), 409);
     expect(error.detail).toContain(GROUP);
+    const other = await expectCliError(() => run('create-group', '--name', 'EVERYDAY'), 409);
+    expect(other.detail).toContain('"Everyday" already exists');
     expect(mock.createCategoryGroup).not.toHaveBeenCalled();
   });
 
@@ -371,10 +401,13 @@ describe('ynab categories update-group', () => {
 
   it('refuses the name of another group, but lets a group keep its own', async () => {
     await expectCliError(() => run('update-group', GROUP, '--name', 'Subscriptions'), 409);
+    await expectCliError(() => run('update-group', GROUP, '--name', 'subscriptions'), 409);
     expect(mock.updateCategoryGroup).not.toHaveBeenCalled();
 
     await run('update-group', GROUP, '--name', 'Everyday');
-    expect(mock.updateCategoryGroup).toHaveBeenCalledTimes(1);
+    // Changing only the case of its own name is a rename, not a duplicate
+    await run('update-group', GROUP, '--name', 'EVERYDAY');
+    expect(mock.updateCategoryGroup).toHaveBeenCalledTimes(2);
   });
 
   it('fails with not-found for an unknown group', async () => {

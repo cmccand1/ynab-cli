@@ -5,6 +5,7 @@ import { TX_HELP } from '../lib/operations/transaction-help.js';
 import type { TransactionListOptions } from '../lib/operations/transaction-list.js';
 import {
   DEFAULT_TRANSFER_DAYS,
+  MAX_TRANSFER_DAYS,
   approveTransactions,
   batchCreateTransactions,
   batchUpdateTransactions,
@@ -58,7 +59,7 @@ const deprecatedIdOptions = (): Option[] => [
 
 function parseDaysOption(value: string): number {
   const days = parseIntegerOption(value);
-  if (days < 0) throw new InvalidArgumentError('Must be 0 or more.');
+  if (days < 0 || days > MAX_TRANSFER_DAYS) throw new InvalidArgumentError(`Must be from 0 to ${MAX_TRANSFER_DAYS}.`);
   return days;
 }
 

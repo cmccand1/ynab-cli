@@ -2,6 +2,7 @@ import { z } from 'zod/v3';
 import { TX_HELP } from '../../lib/operations/transaction-help.js';
 import {
   DEFAULT_TRANSFER_DAYS,
+  MAX_TRANSFER_DAYS,
   approveTransactions,
   batchCreateTransactions,
   batchUpdateTransactions,
@@ -183,7 +184,7 @@ export const transactionTools: ToolDefinition[] = [
     description: `${TX_HELP.findTransfers}. Nothing is changed`,
     params: {
       ...idParam,
-      days: z.number().int().min(0).optional().describe(`${TX_HELP.days} (default: ${DEFAULT_TRANSFER_DAYS})`),
+      days: z.number().int().min(0).max(MAX_TRANSFER_DAYS).optional().describe(`${TX_HELP.days} (default: ${DEFAULT_TRANSFER_DAYS})`),
       since: z.string().optional().describe(TX_HELP.findSince),
       ...budgetParam,
     },
