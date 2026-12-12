@@ -78,6 +78,19 @@ describe.each([
     expect(await errorOf(call)).toMatchObject({ name: 'too_many_requests', statusCode: 429, hint: expect.stringContaining('200 requests') });
   });
 
+  it('takes the status from the response when the error object is not in YNAB\'s shape', async () => {
+    // A gateway or proxy in between: an "error" object, but no YNAB id or name
+    respondWith(() => new Response(JSON.stringify({ error: { code: 429, message: 'Rate limit exceeded' } }), { status: 429 }));
+    expect(await errorOf(call)).toMatchObject({
+      name: 'api_error',
+      detail: 'Rate limit exceeded',
+      statusCode: 429,
+      hint: expect.stringContaining('200 requests'),
+    });
+    respondWith(() => new Response(JSON.stringify({ error: { message: 'Invalid credentials' } }), { status: 401 }));
+    expect(await errorOf(call)).toMatchObject({ statusCode: 401, hint: expect.stringContaining('ynab auth login') });
+  });
+
   it('maps a 401 to statusCode 401 with the login hint', async () => {
     respondWith(
       () => new Response(JSON.stringify({ error: { id: '401', name: 'unauthorized', detail: 'Unauthorized' } }), { status: 401 })

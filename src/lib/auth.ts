@@ -10,7 +10,9 @@ const KEYCHAIN_HINT =
   'is running and unlocked (gnome-keyring-daemon --unlock). Or skip the keychain: set YNAB_API_KEY ' +
   'to your personal access token.';
 
-const reason = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+/** The first line of what the keychain library said: the rest is a backtrace. */
+const reason = (error: unknown): string =>
+  (error instanceof Error ? error.message : String(error)).split('\n')[0].trim();
 
 let keyring: Entry | null | undefined = undefined;
 
@@ -91,11 +93,17 @@ export class AuthManager {
     }
   }
 
-  /** Remove the stored token and the default budget; true when a token was removed. */
+  /**
+   * Remove the stored token and the default budget; true when a token was removed. The
+   * default budget is forgotten even when the keychain cannot be opened, so the half of a
+   * logout that can be done is done before the failure is reported.
+   */
   async logout(): Promise<boolean> {
-    const removed = await this.deleteAccessToken();
-    config.clearDefaultBudget();
-    return removed;
+    try {
+      return await this.deleteAccessToken();
+    } finally {
+      config.clearDefaultBudget();
+    }
   }
 }
 

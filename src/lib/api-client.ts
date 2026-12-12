@@ -58,7 +58,12 @@ async function ynabFetch(input: Parameters<typeof fetch>[0], init?: Parameters<t
     };
   }
   // The shape the SDK throws for an API error, so every caller handles one kind
-  throw { error: sanitizeApiError(apiError) };
+  const described = sanitizeApiError(apiError);
+  // YNAB's error id is the HTTP status. An error object from something in between (a
+  // gateway, a proxy) has none, and then the status of the response says what happened
+  const id = Number.parseInt(String(described.id ?? ''), 10);
+  if (!(id >= 400 && id <= 599)) described.id = String(response.status);
+  throw { error: described };
 }
 
 function newApi(token: string): ynab.API {
@@ -93,7 +98,7 @@ export class YnabClient {
   private api: ynab.API | null = null;
   private apiToken: string | null = null;
   private envVarWarningShown = false;
-  private budgetIdsByName = new Map<string, string>();
+  private budgetIdsByName = new Map<string, Promise<string>>();
 
   clearApi(): void {
     this.api = null;
@@ -174,10 +179,22 @@ export class YnabClient {
     return budgetId;
   }
 
-  private async resolveBudgetName(name: string): Promise<string> {
-    const cached = this.budgetIdsByName.get(name);
-    if (cached) return cached;
+  /**
+   * One lookup per name, shared by everyone who asks while it is under way: a command that
+   * resolves an account, a category and a payee at once reads the budget list once.
+   */
+  private resolveBudgetName(name: string): Promise<string> {
+    let lookup = this.budgetIdsByName.get(name);
+    if (!lookup) {
+      lookup = this.lookUpBudgetName(name);
+      this.budgetIdsByName.set(name, lookup);
+      // A lookup that failed is not remembered
+      lookup.catch(() => this.budgetIdsByName.delete(name));
+    }
+    return lookup;
+  }
 
+  private async lookUpBudgetName(name: string): Promise<string> {
     const { budgets } = await this.getBudgets();
     const exact = budgets.filter((b) => b.name === name);
     const matches = exact.length > 0 ? exact : budgets.filter((b) => b.name.toLowerCase() === name.toLowerCase());
@@ -192,7 +209,6 @@ export class YnabClient {
         409
       );
     }
-    this.budgetIdsByName.set(name, matches[0].id);
     return matches[0].id;
   }
 

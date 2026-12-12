@@ -10,9 +10,12 @@ import { outputJson } from '../lib/output.js';
 function promptForToken(): Promise<string> {
   return new Promise((resolve) => {
     const rl = createInterface({ input: process.stdin, output: process.stderr });
+    // Ctrl+D closes the prompt without an answer. That is an empty token (a 400), not a
+    // promise that never settles and a process that exits 0 having done nothing
+    rl.once('close', () => resolve(''));
     rl.question('YNAB personal access token: ', (answer) => {
-      rl.close();
       resolve(answer);
+      rl.close();
     });
   });
 }

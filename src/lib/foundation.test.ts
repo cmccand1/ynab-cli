@@ -1,6 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseBooleanOption, parsePositiveIntegerOption, requireConfirmation } from './command-utils.js';
-import { addDays, daysBetween, monthRange, parseDate, parseMonth } from './dates.js';
+import { addDays, currentMonth, daysBetween, monthRange, parseDate, parseMonth } from './dates.js';
 import { dryRunResult } from './dry-run.js';
 import { describeError, exitCodeFor, EXIT_CODES, YnabCliError } from './errors.js';
 import { readJsonInput } from './input.js';
@@ -78,6 +81,31 @@ describe('dates', () => {
     expect(addDays('2026-03-01', -3)).toBe('2026-02-26');
     expect(daysBetween('2026-03-01', '2026-02-26')).toBe(3);
   });
+
+  describe('the current month', () => {
+    const zone = process.env.TZ;
+    afterEach(() => {
+      vi.useRealTimers();
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    });
+
+    it('is the UTC month, as YNAB defines "current", whatever the local time zone', () => {
+      // 21:00 on December 31 in New York is already January in UTC
+      process.env.TZ = 'America/New_York';
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2027-01-01T02:00:00Z'));
+      expect(new Date().getMonth()).toBe(11);
+      expect(currentMonth()).toBe('2027-01-01');
+      expect(monthRange('current')).toEqual({ since: '2027-01-01', until: '2027-01-31' });
+
+      // 05:00 on December 1 in Tokyo is still November in UTC
+      process.env.TZ = 'Asia/Tokyo';
+      vi.setSystemTime(new Date('2026-11-30T20:00:00Z'));
+      expect(new Date().getMonth()).toBe(11);
+      expect(monthRange('current')).toEqual({ since: '2026-11-01', until: '2026-11-30' });
+    });
+  });
 });
 
 describe('list shaping', () => {
@@ -101,6 +129,13 @@ describe('list shaping', () => {
     expect(() => validateListOptions({ fields: ' , ' })).toThrow('--fields is empty');
   });
 
+  it('treats an empty field list as empty, not as "all fields"', () => {
+    expect(() => validateListOptions({ fields: '' })).toThrow('--fields is empty');
+    expect(() => applyFieldSelection(rows, '')).toThrow('--fields is empty');
+    expect(() => shapeItem(rows[0], '')).toThrow('--fields is empty');
+    expect(shapeItem(rows[0], undefined)).toEqual(rows[0]);
+  });
+
   it('rejects unknown fields and lists the real ones', () => {
     expect(() => applyFieldSelection(rows, 'id,nope')).toThrow(/Unknown field in --fields: nope\. Available: deleted, id, name/);
     expect(applyFieldSelection([], 'anything')).toEqual([]);
@@ -118,6 +153,24 @@ describe('amount conversion', () => {
   it('converts amounts but leaves raw() values exactly as they are', () => {
     const output = convertMilliunitsToAmounts({ amount: 12340, body: raw({ transaction: { amount: 12340 } }) });
     expect(JSON.parse(JSON.stringify(output))).toEqual({ amount: 12.34, body: { transaction: { amount: 12340 } } });
+  });
+
+  it('converts every *_amount and *_balance field, the names an operation gives its computed amounts', () => {
+    expect(
+      convertMilliunitsToAmounts({
+        statement_balance: 1000,
+        cleared_balance: 3000,
+        debt_original_balance: 4000,
+        difference_amount: -2000,
+        balance_note: 5000,
+      })
+    ).toEqual({
+      statement_balance: 1,
+      cleared_balance: 3,
+      debt_original_balance: 4,
+      difference_amount: -2,
+      balance_note: 5000,
+    });
   });
 
   it('prints dry-run request bodies in milliunits and drops undefined fields', () => {
@@ -167,6 +220,12 @@ describe('readJsonInput', () => {
     await expect(readJsonInput('{nope', '--splits')).rejects.toThrow(/Invalid JSON in --splits.*@file.*stdin/);
     await expect(readJsonInput('@/no/such/file.json', '--data')).rejects.toThrow('Cannot read --data file');
     await expect(readJsonInput('  ', '--data')).rejects.toThrow('--data is empty');
+  });
+
+  it('reads a file saved as UTF-8 with a byte order mark', async () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'ynab-cli-test-')), 'bom.json');
+    writeFileSync(file, '\uFEFF{"payee":{"name":"Bom"}}');
+    expect(await readJsonInput(`@${file}`, '--data')).toEqual({ payee: { name: 'Bom' } });
   });
 
   it('refuses to wait on a terminal for stdin', async () => {

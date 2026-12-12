@@ -159,6 +159,20 @@ describe('AuthManager', () => {
   });
 
   describe('logout', () => {
+    it('forgets the default budget even when the keychain cannot be opened, then reports the failure', async () => {
+      config.setDefaultBudget('test-budget-id');
+      mockEntry.deletePassword.mockImplementation(() => {
+        throw new Error("Couldn't access platform storage: AccessDenied\n\nCaused by:\n    AccessDenied\n\nStack backtrace:\n   0: <unknown>");
+      });
+
+      const error = await auth.logout().catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(YnabCliError);
+      expect((error as YnabCliError).message).toBe(
+        "The token could not be removed from the OS keychain: Couldn't access platform storage: AccessDenied"
+      );
+      expect(config.getDefaultBudget()).toBeUndefined();
+    });
+
     it('should remove token and clear default budget', async () => {
       config.setDefaultBudget('test-budget-id');
       mockEntry.deletePassword.mockReturnValue(true);

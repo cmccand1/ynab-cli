@@ -188,6 +188,21 @@ describe('YnabClient budget selection', () => {
     expect(getPlans).toHaveBeenCalledTimes(1);
   });
 
+  it('reads the budget list once for lookups made at the same time', async () => {
+    const client = new YnabClient();
+    const ids = await Promise.all([client.getBudgetId('Household'), client.getBudgetId('Household'), client.getBudgetId('Household')]);
+    expect(ids).toEqual([plan, plan, plan]);
+    expect(getPlans).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not remember a lookup that failed', async () => {
+    const client = new YnabClient();
+    getPlans.mockRejectedValueOnce({ error: { id: '429', name: 'too_many_requests', detail: 'Too many requests' } });
+    await expect(client.getBudgetId('Household')).rejects.toMatchObject({ error: { id: '429' } });
+    expect(await client.getBudgetId('Household')).toBe(plan);
+    expect(getPlans).toHaveBeenCalledTimes(2);
+  });
+
   it('fails with not-found and a pointer to the list for an unknown name', async () => {
     await expect(new YnabClient().getBudgetId('Nope')).rejects.toMatchObject({
       statusCode: 404,

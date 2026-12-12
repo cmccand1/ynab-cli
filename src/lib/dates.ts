@@ -38,9 +38,18 @@ export function parseMonth(input: string): string {
   );
 }
 
+/**
+ * The first day of the month YNAB calls "current": the calendar month in UTC, whatever the
+ * machine's time zone. Computing it any other way would make "current" name two different
+ * months around a month boundary, depending on whether YNAB or this CLI resolves it.
+ */
+export function currentMonth(): string {
+  return `${new Date().toISOString().slice(0, 7)}-01`;
+}
+
 /** The first and last day of a month returned by parseMonth. */
 export function monthRange(month: string): { since: string; until: string } {
-  const first = month === 'current' ? dayjs().startOf('month') : dayjs(month, 'YYYY-MM-DD', true);
+  const first = dayjs(month === 'current' ? currentMonth() : month, 'YYYY-MM-DD', true);
   return { since: first.format('YYYY-MM-DD'), until: first.endOf('month').format('YYYY-MM-DD') };
 }
 

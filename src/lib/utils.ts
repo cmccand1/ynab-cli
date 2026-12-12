@@ -75,7 +75,7 @@ function isAmountField(fieldName: string): boolean {
     'debt_original_balance',
   ];
 
-  return amountFields.includes(fieldName) || fieldName.endsWith('_amount');
+  return amountFields.includes(fieldName) || fieldName.endsWith('_amount') || fieldName.endsWith('_balance');
 }
 
 function isDebtAmountMapField(fieldName: string): boolean {
@@ -343,7 +343,7 @@ export function parseFieldList(fields: string): string[] {
  * (it lists the fields that exist) instead of a silently narrower result.
  */
 export function applyFieldSelection<T>(items: T[], fields?: string): Partial<T>[] {
-  if (!fields) return items;
+  if (fields === undefined) return items;
 
   const fieldList = parseFieldList(fields);
   if (items.length > 0) {

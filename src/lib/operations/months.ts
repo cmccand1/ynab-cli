@@ -1,5 +1,5 @@
 import { client } from '../api-client.js';
-import { parseMonth } from '../dates.js';
+import { currentMonth, parseMonth } from '../dates.js';
 import { onlyActive, shapeItem, shapeList, validateListOptions, type ListOutputOptions } from '../list.js';
 import { listTransactions, type TransactionListOptions } from './transaction-list.js';
 
@@ -51,7 +51,7 @@ export interface MoneyMovementListOptions extends Omit<ListOutputOptions, 'lastK
 function movementMonth(input: string | undefined): string | undefined {
   if (input === undefined) return undefined;
   const month = parseMonth(input);
-  return month === 'current' ? `${new Date().toISOString().slice(0, 7)}-01` : month;
+  return month === 'current' ? currentMonth() : month;
 }
 
 export async function listMoneyMovements(o: MoneyMovementListOptions) {

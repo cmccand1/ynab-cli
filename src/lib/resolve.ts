@@ -24,13 +24,14 @@ interface Candidate extends Named {
 /**
  * Pick the one entry called `name`: an exact match first, then ignoring case.
  * Among several, a single live one wins; otherwise the caller must pass an ID.
+ * Surrounding whitespace counts on neither side: a name YNAB stores as "Cash " is "Cash".
  */
 function pickByName(kind: string, listCommand: string, name: string, candidates: Candidate[]): Candidate {
   const live = candidates.filter((c) => !c.deleted);
   const wanted = name.trim();
-  let matches = live.filter((c) => c.name === wanted);
+  let matches = live.filter((c) => c.name.trim() === wanted);
   if (matches.length === 0) {
-    matches = live.filter((c) => c.name.toLowerCase() === wanted.toLowerCase());
+    matches = live.filter((c) => c.name.trim().toLowerCase() === wanted.toLowerCase());
   }
   if (matches.length > 1) {
     const active = matches.filter((c) => !c.inactive);

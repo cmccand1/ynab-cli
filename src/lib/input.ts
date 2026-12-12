@@ -13,6 +13,11 @@ function readStdin(): Promise<string> {
   });
 }
 
+/** Files saved as "UTF-8 with BOM" start with U+FEFF, which JSON.parse refuses. */
+function withoutByteOrderMark(text: string): string {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
 /** Help text shared by every option that takes JSON. */
 export const JSON_INPUT_HELP = 'Pass JSON inline, @file to read a file, or - to read stdin';
 
@@ -28,12 +33,12 @@ export async function readInputText(value: string, flag: string): Promise<string
         400
       );
     }
-    return readStdin();
+    return withoutByteOrderMark(await readStdin());
   }
   if (value.startsWith('@')) {
     const path = value.slice(1);
     try {
-      return readFileSync(path, 'utf8');
+      return withoutByteOrderMark(readFileSync(path, 'utf8'));
     } catch (error) {
       throw new YnabCliError(
         `Cannot read ${flag} file "${path}": ${error instanceof Error ? error.message : String(error)}`,
