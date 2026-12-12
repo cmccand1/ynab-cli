@@ -6,5 +6,7 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     env: { YNAB_API_URL: '' },
+    // Keeps every test away from the real OS keychain (and its macOS password dialog).
+    setupFiles: ['src/test-support/fake-keyring.ts'],
   },
 });
