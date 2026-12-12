@@ -306,6 +306,13 @@ describe('ynab scheduled create', () => {
     expect(out).not.toHaveBeenCalled();
   });
 
+  it('checks nothing but a payee given by name: a create has nothing to clear', async () => {
+    // YNAB filling in a category of its own is not a failed create
+    mock.createScheduledTransaction.mockResolvedValue(schedule({ category_id: CATEGORY_2, memo: 'Added by YNAB' }));
+    await run('create', ...basics, '--payee', PAYEE, '--category', '', '--memo', '', '--flag-color', '');
+    expect(out).toHaveBeenCalledWith(expect.objectContaining({ category_id: CATEGORY_2 }));
+  });
+
   it('refuses --payee together with --payee-name before any request', async () => {
     await expectCliError(() => run('create', ...basics, '--payee', 'Landlord', '--payee-name', 'Landlord'), 400);
     expect(mock.getPayees).not.toHaveBeenCalled();
@@ -654,6 +661,20 @@ describe('ynab scheduled delete', () => {
     );
     expect(mock.deleteScheduledTransaction).not.toHaveBeenCalled();
     expect(out).not.toHaveBeenCalled();
+  });
+
+  it('does not claim that nothing changed when the date reset fails without a clear no from YNAB', async () => {
+    mock.getScheduledTransaction.mockResolvedValue(old);
+    mock.updateScheduledTransaction.mockRejectedValue({
+      error: { id: '500', name: 'internal_server_error', detail: 'Something went wrong!' },
+    });
+    const error = await expectCliError(() => run('delete', SCHEDULED, '--yes'), 500);
+    expect(error.detail).toBe(
+      `Scheduled transaction ${SCHEDULED} was not deleted: moving its first date to 2026-07-15, which has to ` +
+        'come first, failed: Something went wrong. The delete was not sent; the first date may already have moved.'
+    );
+    expect(error.hint).toContain('Deleting it again is safe');
+    expect(mock.deleteScheduledTransaction).not.toHaveBeenCalled();
   });
 
   it('passes a failed delete through untouched when nothing was changed first', async () => {

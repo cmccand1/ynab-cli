@@ -9,7 +9,15 @@ vi.mock('conf', () => ({
   },
 }));
 
-const fsError = (code: string, message: string) => Object.assign(new Error(message), { code });
+// Whether a config.json is on disk, for the one case that asks
+const existsSync = vi.fn();
+vi.mock('node:fs', () => ({ existsSync: (path: string) => existsSync(path) }));
+
+const DIR = '/home/someone/.config/ynab-cli-nodejs';
+
+/** A file system error as Node raises it: the code, the call that failed and the path it failed on. */
+const fsError = (code: string, syscall: string, path: string) =>
+  Object.assign(new Error(`${code}: it failed, ${syscall} '${path}'`), { code, syscall, path });
 
 async function freshConfig() {
   vi.resetModules();
@@ -19,6 +27,7 @@ async function freshConfig() {
 describe('the config store', () => {
   beforeEach(() => {
     open.mockReset();
+    existsSync.mockReset().mockReturnValue(false);
   });
 
   it('reads and writes the default budget', async () => {
@@ -37,11 +46,18 @@ describe('the config store', () => {
     expect(open).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['EACCES', 'EPERM', 'EROFS', 'ENOENT', 'ENOTDIR'])(
-    'has no stored default where the config file cannot be created (%s), so YNAB_BUDGET_ID is used',
-    async (code) => {
+  it.each([
+    ['the directory cannot be made', fsError('EACCES', 'mkdir', DIR)],
+    ['the directory cannot be made on a read-only file system', fsError('EROFS', 'mkdir', '/home/someone/.config')],
+    ['the directory cannot be made under a missing parent', fsError('ENOENT', 'mkdir', DIR)],
+    ['the config home is a file', fsError('ENOTDIR', 'open', `${DIR}/config.json`)],
+    ['the first config file cannot be written', fsError('EACCES', 'open', `${DIR}/config.json.tmp-1234`)],
+    ['the first config file cannot be written (EPERM)', fsError('EPERM', 'open', `${DIR}/config.json.tmp-1234`)],
+  ])(
+    'has no stored default where no config file can exist (%s), so YNAB_BUDGET_ID is used',
+    async (_what, failure) => {
       open.mockImplementation(() => {
-        throw fsError(code, `${code}: operation not permitted, mkdir '/read-only/ynab-cli-nodejs'`);
+        throw failure;
       });
       const config = await freshConfig();
       expect(config.getDefaultBudget()).toBeUndefined();
@@ -57,6 +73,49 @@ describe('the config store', () => {
       );
     }
   );
+
+  it.each([
+    ['cannot be read', fsError('EACCES', 'open', `${DIR}/config.json`), false],
+    ['cannot be read (EPERM)', fsError('EPERM', 'open', `${DIR}/config.json`), false],
+    ['is there but cannot be rewritten', fsError('EACCES', 'open', `${DIR}/config.json.tmp-1234`), true],
+    ['fails in a way that names no path', Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }), false],
+  ])(
+    'still fails when a config file %s: the default it holds is unknown, and is not replaced by YNAB_BUDGET_ID',
+    async (_what, failure, fileExists) => {
+      open.mockImplementation(() => {
+        throw failure;
+      });
+      existsSync.mockReturnValue(fileExists);
+      const config = await freshConfig();
+      for (const use of [() => config.getDefaultBudget(), () => config.clearDefaultBudget(), () => config.setDefaultBudget('b1')]) {
+        expect(use).toThrow(
+          expect.objectContaining({ statusCode: 500, message: expect.stringContaining('could not be read') })
+        );
+      }
+      if (fileExists) expect(existsSync).toHaveBeenCalledWith(`${DIR}/config.json`);
+    }
+  );
+
+  it('finds out once that no config file can exist, and looks again only when asked to store a default', async () => {
+    open.mockImplementation(() => {
+      throw fsError('EACCES', 'open', `${DIR}/config.json.tmp-1234`);
+    });
+    const config = await freshConfig();
+    expect(config.getDefaultBudget()).toBeUndefined();
+    expect(config.getDefaultBudget()).toBeUndefined();
+    config.clearDefaultBudget();
+    expect(open).toHaveBeenCalledTimes(1);
+
+    // The directory has become writable: storing a default works, and is then read back
+    const values = new Map<string, string>();
+    open.mockReset().mockReturnValue({
+      get: (key: string) => values.get(key),
+      set: (key: string, value: string) => values.set(key, value),
+      delete: (key: string) => values.delete(key),
+    });
+    config.setDefaultBudget('b1');
+    expect(config.getDefaultBudget()).toBe('b1');
+  });
 
   it('still fails on a config file that exists but is damaged, and says --budget works meanwhile', async () => {
     open.mockImplementation(() => {

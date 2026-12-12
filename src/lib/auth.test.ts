@@ -173,6 +173,27 @@ describe('AuthManager', () => {
       expect(config.getDefaultBudget()).toBeUndefined();
     });
 
+    it('reports the keychain failure, not a config failure that follows it', async () => {
+      mockEntry.deletePassword.mockImplementation(() => {
+        throw new Error("Couldn't access platform storage: AccessDenied");
+      });
+      const clear = vi.spyOn(config, 'clearDefaultBudget').mockImplementation(() => {
+        throw new YnabCliError('The ynab-cli config file could not be read: damaged', 500);
+      });
+      await expect(auth.logout()).rejects.toThrow('The token could not be removed from the OS keychain');
+      expect(clear).toHaveBeenCalledTimes(1);
+      clear.mockRestore();
+    });
+
+    it('reports a config failure when the token itself was removed', async () => {
+      mockEntry.deletePassword.mockReturnValue(true);
+      const clear = vi.spyOn(config, 'clearDefaultBudget').mockImplementation(() => {
+        throw new YnabCliError('The ynab-cli config file could not be read: damaged', 500);
+      });
+      await expect(auth.logout()).rejects.toThrow('config file could not be read');
+      clear.mockRestore();
+    });
+
     it('should remove token and clear default budget', async () => {
       config.setDefaultBudget('test-budget-id');
       mockEntry.deletePassword.mockReturnValue(true);

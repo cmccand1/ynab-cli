@@ -194,6 +194,19 @@ describe('flags mean the same thing everywhere', () => {
     expect(conflicts).toEqual([]);
   });
 
+  it('never names, in the help of an option, a flag its command does not have', () => {
+    // Shared wording is written once and used by many commands: it must be true on each
+    const offenders = ALL.flatMap(({ path, command }) =>
+      visibleOptions(command).flatMap((option) =>
+        [...option.description.matchAll(/(?<![\w"-])--[a-z][a-z-]*/g)]
+          .map((match) => match[0])
+          .filter((flag) => !hasOption(command, flag) && flag !== '--help')
+          .map((flag) => `${path} ${option.long}: ${flag}`)
+      )
+    );
+    expect(offenders).toEqual([]);
+  });
+
   it('never uses an -id suffix for a flag that takes an ID or a name', () => {
     const offenders = ALL.flatMap(({ path, command }) =>
       visibleOptions(command)

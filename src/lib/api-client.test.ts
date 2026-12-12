@@ -188,6 +188,12 @@ describe('YnabClient budget selection', () => {
     expect(getPlans).toHaveBeenCalledTimes(1);
   });
 
+  it('finds a budget whose name YNAB stores with outer spaces, as it does every other name', async () => {
+    getPlans.mockResolvedValue({ data: { plans: [{ id: plan, name: ' Household ' }, { id: 'other', name: 'Business' }] } });
+    expect(await new YnabClient().getBudgetId('Household')).toBe(plan);
+    expect(await new YnabClient().getBudgetId(' household')).toBe(plan);
+  });
+
   it('reads the budget list once for lookups made at the same time', async () => {
     const client = new YnabClient();
     const ids = await Promise.all([client.getBudgetId('Household'), client.getBudgetId('Household'), client.getBudgetId('Household')]);

@@ -196,8 +196,10 @@ export class YnabClient {
 
   private async lookUpBudgetName(name: string): Promise<string> {
     const { budgets } = await this.getBudgets();
-    const exact = budgets.filter((b) => b.name === name);
-    const matches = exact.length > 0 ? exact : budgets.filter((b) => b.name.toLowerCase() === name.toLowerCase());
+    // As for every other name: outer spaces count on neither side (the given name is trimmed)
+    const exact = budgets.filter((b) => b.name.trim() === name);
+    const matches =
+      exact.length > 0 ? exact : budgets.filter((b) => b.name.trim().toLowerCase() === name.toLowerCase());
     if (matches.length === 0) {
       throw new YnabCliError(`No budget is named "${name}".`, 404, {
         hint: 'Run "ynab budgets list" for budget names and IDs.',

@@ -150,7 +150,9 @@ export async function createScheduledTransaction(o: ScheduledCreateOptions) {
   }
 
   const created = await client.createScheduledTransaction(body, o.budget);
-  const problems = unappliedChanges(fields, created);
+  // Only a payee given by name can go missing on a create: there is nothing to clear
+  const problems =
+    fields.payee_name === undefined ? [] : unappliedChanges({ payee_name: fields.payee_name }, created);
   if (problems.length > 0) {
     throw new YnabCliError(
       `YNAB created scheduled transaction ${created.id} but did not apply all of it: ${problems.join('; ')}. Everything else that was passed is saved.`,
@@ -317,11 +319,22 @@ export async function deleteScheduledTransaction(o: ScheduledDeleteOptions) {
       // The caller asked for a delete and passed no date: say which step failed, and that
       // the delete itself was never sent
       const cause = describeError(error);
+      const why = cause.detail.replace(/[.!?]$/, '');
+      const step = `moving its first date to ${existing.date_next}, which has to come first,`;
+      // A 4xx is YNAB saying no. Anything else (a server error, no answer, an answer that
+      // cannot be read) leaves it open whether the date was moved
+      if (cause.statusCode >= 400 && cause.statusCode < 500) {
+        throw new YnabCliError(
+          `Scheduled transaction ${o.id} was not deleted: ${step} was refused: ${why}. Nothing changed.`,
+          cause.statusCode,
+          cause.hint ? { hint: cause.hint } : {}
+        );
+      }
       throw new YnabCliError(
-        `Scheduled transaction ${o.id} was not deleted: moving its first date to ${existing.date_next}, which ` +
-          `has to come first, was refused: ${cause.detail.replace(/\.$/, '')}. Nothing changed.`,
+        `Scheduled transaction ${o.id} was not deleted: ${step} failed: ${why}. The delete was not sent; ` +
+          'the first date may already have moved.',
         cause.statusCode,
-        cause.hint ? { hint: cause.hint } : {}
+        { hint: cause.hint ? `${cause.hint} Deleting it again is safe.` : 'Deleting it again is safe.' }
       );
     }
   }

@@ -67,7 +67,7 @@ Shared building blocks in `src/lib/`:
 11. **Errors** go to stderr as `{"error": {"name", "detail", "statusCode", "hint"}}`; stdout holds only results. Exit codes: 0 ok, 1 error, 2 invalid usage or input (400/422), 3 not authenticated (401/403), 4 not found (404), 5 conflict or failed check (409), 6 rate limited (429).
 12. **Help**: a plain one or two sentence description, and examples through `addExamples` only.
 13. **MCP**: one tool per command (`cli: '<resource> <verb>'`), whose parameters are the command's arguments and visible options in camelCase, minus `--yes`. Arguments are checked by `parseToolArguments` (registry.ts) against the tool's params as a strict schema, not by the SDK: an unknown parameter is a 400 in the same error object, with the nearest name in the hint, and nothing is sent.
-14. **Names** are compared ignoring case and outer spaces, both when a name is looked up (resolve.ts) and when a create refuses a duplicate.
+14. **Names** are compared ignoring case and outer spaces, both when a name is looked up (resolve.ts; budgets in api-client.ts) and when a create refuses a duplicate.
 
 ## Adding a Command
 

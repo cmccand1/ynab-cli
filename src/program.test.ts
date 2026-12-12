@@ -109,6 +109,36 @@ describe('help', () => {
     }
   );
 
+  const helpPrinted = () => vi.mocked(process.stdout.write).mock.calls.map(([text]) => String(text)).join('');
+
+  it.each([
+    [['help', '--help'], 'Usage: ynab [options] [command]'],
+    [['help', '-c'], 'Usage: ynab [options] [command]'],
+    [['accounts', 'help', '--compact'], 'Usage: ynab accounts [options] [command]'],
+    [['help', '--compact', 'accounts'], 'Usage: ynab accounts [options] [command]'],
+    [['accounts', 'help', '-c', 'list'], 'Usage: ynab accounts list [options]'],
+  ])('%j reads an option after "help" as an option, not as a command name', async (args, usage) => {
+    expect(await run(...args)).toBe(0);
+    expect(errors()).toEqual([]);
+    expect(helpPrinted()).toContain(usage);
+  });
+
+  it('still reports a command that does not exist when an option stands before it', async () => {
+    expect(await run('help', '-c', 'nosuch')).toBe(2);
+    expect(errors()[0]).toMatchObject({ detail: expect.stringMatching(/^"ynab" has no command "nosuch"\./) });
+  });
+
+  it('offers --version only where it is taken: in the root help, not in the help of a command', async () => {
+    await run('--help');
+    expect(helpPrinted()).toContain('-V, --version');
+    vi.mocked(process.stdout.write).mockClear();
+
+    await run('payees', 'list', '--help');
+    expect(helpPrinted()).toContain('Global Options:');
+    expect(helpPrinted()).toContain('-c, --compact');
+    expect(helpPrinted()).not.toContain('--version');
+  });
+
   it('says which subcommands a group has when it is run without one', async () => {
     expect(await run('accounts')).toBe(2);
     expect(errors()).toEqual([

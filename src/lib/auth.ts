@@ -99,11 +99,19 @@ export class AuthManager {
    * logout that can be done is done before the failure is reported.
    */
   async logout(): Promise<boolean> {
+    let removed: boolean;
     try {
-      return await this.deleteAccessToken();
-    } finally {
-      config.clearDefaultBudget();
+      removed = await this.deleteAccessToken();
+    } catch (error) {
+      try {
+        config.clearDefaultBudget();
+      } catch {
+        // The keychain failure is the one to report: it says the token is still there
+      }
+      throw error;
     }
+    config.clearDefaultBudget();
+    return removed;
   }
 }
 

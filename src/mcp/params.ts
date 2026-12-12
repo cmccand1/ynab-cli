@@ -28,12 +28,16 @@ export const activeParam = { active: z.boolean().optional().describe(HELP.active
 
 /** --fields and --limit, plus --last-knowledge for endpoints that support deltas. */
 export function listParams(options: { lastKnowledge?: boolean } = {}) {
+  const withDelta = options.lastKnowledge !== false;
   return {
     ...fieldsParam,
-    limit: z.number().int().min(1).optional().describe(HELP.limit),
-    ...(options.lastKnowledge === false
-      ? {}
-      : { lastKnowledge: z.number().int().min(0).optional().describe(HELP.lastKnowledge) }),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .optional()
+      .describe(withDelta ? `${HELP.limit}. ${HELP.limitNotInDelta}` : HELP.limit),
+    ...(withDelta ? { lastKnowledge: z.number().int().min(0).optional().describe(HELP.lastKnowledge) } : {}),
   };
 }
 

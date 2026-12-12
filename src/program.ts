@@ -1,4 +1,4 @@
-import { Command, type CommanderError, Option } from 'commander';
+import { Command, type CommanderError, Help, Option } from 'commander';
 import { createAccountsCommand } from './commands/accounts.js';
 import { createApiCommand } from './commands/api.js';
 import { createAuthCommand } from './commands/auth.js';
@@ -73,7 +73,13 @@ function commandPath(command: Command): string {
  * the same JSON shape as every other error, with the --help to read next, and exit 2.
  */
 function configureErrors(command: Command): void {
-  command.configureHelp({ showGlobalOptions: true });
+  command.configureHelp({
+    showGlobalOptions: true,
+    // --version is taken only before the command, so a command's help does not offer it
+    visibleGlobalOptions(cmd) {
+      return Help.prototype.visibleGlobalOptions.call(this, cmd).filter((option) => option.long !== '--version');
+    },
+  });
   command.configureOutput({
     // Commander prints the whole help to stderr when a subcommand is missing; the JSON
     // error below replaces it, so stderr holds one JSON document
@@ -95,7 +101,15 @@ function configureErrors(command: Command): void {
     // a command that does not exist. Only the second kind is an error
     if (error.code === 'commander.help' && error.exitCode !== 0) {
       const subcommands = command.commands.map((c) => c.name()).filter((name) => name !== 'help');
-      const asked = command.args[0] === 'help' ? command.args[1] : undefined;
+      // After "help" Commander reads every word as a command name, options included:
+      // "help --compact accounts" is help for accounts, and "help -c" is plain help
+      const afterHelp = command.args[0] === 'help' ? command.args.slice(1) : [];
+      const asked = afterHelp.find((arg) => !arg.startsWith('-'));
+      const target = asked === undefined ? (afterHelp.length > 0 ? command : undefined) : command.commands.find((c) => c.name() === asked);
+      if (target) {
+        target.outputHelp();
+        process.exit(EXIT_CODES.success);
+      }
       outputError({
         name: 'cli_error',
         detail: asked

@@ -17,8 +17,11 @@ export const budgetOption = (): Option => new Option('-b, --budget <id-or-name>'
 
 export const fieldsOption = (): Option => new Option('--fields <fields>', HELP.fields);
 
-export const limitOption = (): Option =>
-  new Option('--limit <n>', HELP.limit).argParser(parsePositiveIntegerOption);
+/** `--limit <n>`; `withDelta` for a list that also takes --last-knowledge, which excludes it. */
+export const limitOption = (withDelta = false): Option =>
+  new Option('--limit <n>', withDelta ? `${HELP.limit}. ${HELP.limitNotInDelta}` : HELP.limit).argParser(
+    parsePositiveIntegerOption
+  );
 
 export const lastKnowledgeOption = (): Option =>
   new Option('--last-knowledge <n>', HELP.lastKnowledge).argParser(parseIntegerOption);
@@ -103,8 +106,9 @@ export function addTransactionFilterOptions(command: Command, flags: Transaction
 
 /** --fields, --limit and (where the endpoint supports deltas) --last-knowledge. */
 export function addListOutputOptions(command: Command, flags: { lastKnowledge?: boolean } = {}): Command {
-  addOptions(command, fieldsOption(), limitOption());
-  if (flags.lastKnowledge !== false) command.addOption(lastKnowledgeOption());
+  const withDelta = flags.lastKnowledge !== false;
+  addOptions(command, fieldsOption(), limitOption(withDelta));
+  if (withDelta) command.addOption(lastKnowledgeOption());
   return command;
 }
 

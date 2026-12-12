@@ -7,8 +7,9 @@ export const HELP = {
   budget:
     'Budget ID or name (default: the budget set with "ynab budgets set-default", then YNAB_BUDGET_ID)',
   fields: 'Comma-separated fields to keep in each result, for example id,date,amount',
-  limit:
-    'Return at most this many results, applied after filtering (the output does not say whether more exist). Not with --last-knowledge',
+  limit: 'Return at most this many results, applied after filtering (the output does not say whether more exist)',
+  /** Appended to the limit help of a list that also takes a delta */
+  limitNotInDelta: 'Not with --last-knowledge',
   lastKnowledge:
     'Delta request: return only what changed since this server_knowledge value (0 returns everything). The result is then an object holding the rows and the new server_knowledge. A delta includes deleted rows (deleted: true), which plain lists leave out',
   dryRun:
