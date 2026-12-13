@@ -157,11 +157,31 @@ describe('fetchTransactions: bad input fails before any request', () => {
     ['an unknown cleared status', { cleared: 'pending' }],
     ['an approved value that is not a boolean', { approved: 'yes' }],
     ['an unknown type', { type: 'pending' }],
+    ['only unapproved and only approved at once', { type: 'unapproved', approved: true }],
+    ['the same, with the approved filter as text', { type: 'unapproved', approved: 'TRUE' }],
     ['a minimum above the maximum', { minAmount: 10, maxAmount: 5 }],
     ['an empty account', { account: ' ' }],
   ])('%s', async (_what, filters) => {
     await expect(fetchTransactions(filters)).rejects.toMatchObject({ statusCode: 400 });
     noRequest();
+  });
+});
+
+describe('fetchTransactions: type and approved together', () => {
+  it('refuses only the pair that excludes each other, and says what to pass instead', async () => {
+    await expect(fetchTransactions({ type: 'unapproved', approved: true })).rejects.toMatchObject({
+      message: 'The type "unapproved" and the approved filter "true" exclude each other, so nothing can match.',
+      hint: 'Pass one of them: --type unapproved (the same as --approved false), or --approved true.',
+    });
+    noRequest();
+  });
+
+  it.each([
+    ['unapproved twice over', { type: 'unapproved', approved: false }],
+    ['uncategorized and approved', { type: 'uncategorized', approved: true }],
+    ['uncategorized and unapproved', { type: 'uncategorized', approved: 'false' }],
+  ])('allows %s', async (_what, filters) => {
+    await expect(fetchTransactions({ budget: BUDGET, ...filters })).resolves.toBeDefined();
   });
 });
 

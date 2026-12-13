@@ -91,8 +91,12 @@ export async function fetchTransactions(
 
   const cleared = filters.cleared ?? filters.status;
   if (cleared !== undefined) parseStatusFilter(cleared);
-  if (filters.approved !== undefined) parseApprovedFilter(filters.approved);
-  parseTypeFilter(filters.type);
+  const approved = filters.approved !== undefined ? parseApprovedFilter(filters.approved) : undefined;
+  if (parseTypeFilter(filters.type) === 'unapproved' && approved === true) {
+    throw new YnabCliError('The type "unapproved" and the approved filter "true" exclude each other, so nothing can match.', 400, {
+      hint: 'Pass one of them: --type unapproved (the same as --approved false), or --approved true.',
+    });
+  }
   if (filters.minAmount !== undefined && filters.maxAmount !== undefined && filters.minAmount > filters.maxAmount) {
     throw new YnabCliError(
       `The minimum amount ${filters.minAmount} is above the maximum ${filters.maxAmount}, so nothing can match.`,
